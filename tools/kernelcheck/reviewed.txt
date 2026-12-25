@@ -135,8 +135,6 @@ fs/xattr.c path_removexattr mnt_want_write
 fs/xattr.c path_setxattr mnt_want_write
 fs/xattr.c sys_fremovexattr mnt_want_write_file
 fs/xattr.c sys_fsetxattr mnt_want_write_file
-
-# Caller of a hook, not in the self-test: setxattr through io_uring
 io_uring/xattr.c __io_setxattr mnt_want_write
 
 # Callers of the hooks that an application cannot reach on its root filesystem:

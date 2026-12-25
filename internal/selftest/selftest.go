@@ -1,4 +1,4 @@
-// Package selftest proves, on the running kernel, that the audit records every
+// Package selftest checks, on the running kernel, that the audit records every
 // operation that a read-only root filesystem refuses.
 //
 // Each operation runs on a writable overlayfs with the audit attached. The full

@@ -88,8 +88,7 @@ either count is not zero, the result is `INCOMPLETE` and the exit code is 2.
 
 The kernel skips a hook if a task is preempted inside it and another task on the
 same CPU reaches the same hook. With `preempt=full` and a very high write rate
-this is common, and the audit then ends as `INCOMPLETE`. In a stress test with
-`preempt=voluntary`, 480,000 of 480,000 operations were counted.
+this is common, and the audit then ends as `INCOMPLETE`.
 
 ## Self-test
 
@@ -108,8 +107,8 @@ overlayfs, as in most containers, and the full test otherwise. `check` always us
 the full test and also compares the list with the kernel.
 
 The operations cover the callers of the hooks that an application can reach.
-Operations that the kernel or seccomp does not offer, such as io_uring in Docker, are
-skipped, and `run` names them. They are still recorded if an audited container uses
+Operations that the kernel or seccomp does not offer, such as io_uring with Docker's
+default profile, are skipped, and `run` names them. They are still recorded if an audited container uses
 them.
 
 Both notice a hook that does not fire or that misreads its arguments: disabling any

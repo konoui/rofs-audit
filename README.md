@@ -66,8 +66,7 @@ sudo ./rofs-audit check
 ### `rofs-audit run`
 
 Runs the self-test, then audits until Ctrl-C (or `SIGTERM`) and prints the report.
-Start it before the containers. Files that a container already had open are not
-reported, even if it keeps writing to them.
+Start it before the containers.
 
 | Option | Description |
 |---|---|
@@ -83,10 +82,6 @@ sudo ./rofs-audit run --container 0123abcd
 In the JSON report, `verdict` is `clean`, `violations` or `incomplete`, and
 `violations` lists the operations.
 
-### `rofs-audit version`
-
-Prints the version.
-
 ### Running in a container
 
 After building, use [compose.yaml](compose.yaml):
@@ -99,13 +94,9 @@ docker compose run --rm check
 
 If the host has no `/proc/config.gz`, add `-v /boot:/boot:ro` after `--rm`.
 
-`run` needs `CAP_BPF` and `CAP_PERFMON`, and a writable root filesystem for its
-self-test. `check` mounts filesystems, so it needs `CAP_SYS_ADMIN` and no AppArmor
-profile.
-
-seccomp is turned off for rofs-audit only, because the self-test uses io_uring. With
-Docker's default profile the audit works too, but the self-test skips io_uring and
-says so. Leave the settings of the audited containers as they are in production.
+`run` needs `CAP_BPF`, `CAP_PERFMON` and a writable root filesystem. `check` needs
+`CAP_SYS_ADMIN` because it mounts filesystems. seccomp is turned off for rofs-audit
+so that the self-test can use io_uring; the audited containers need no changes.
 
 ### Reading the report
 
@@ -133,9 +124,8 @@ The eBPF programs are attached to the kernel functions that check whether a moun
 is writable. Operations on overlayfs are recorded; writes to volumes on other
 filesystems are not. The container runtime's own operations are counted separately.
 
-Before each audit, a self-test performs about 40 operations. If rofs-audit does not
-record one that a read-only root filesystem refuses, the audit does not start. On a
-host and with `check`, the operations also run on a read-only mount for comparison.
+Before each audit, a self-test performs about 50 operations. If rofs-audit does not
+record one that a read-only root filesystem refuses, the audit does not start.
 
 [docs/design.md](docs/design.md) describes the hooks and their assumptions.
 
@@ -143,8 +133,8 @@ host and with `check`, the operations also run on a read-only mount for comparis
 
 - Only code that runs during the audit is covered. A monthly job has to run while
   the audit is active.
-- Files opened for writing before the audit started are not reported. The result is
-  only complete for containers started during the audit.
+- Files opened for writing before the audit started are not reported, even if they
+  are still written to.
 - Applications that check for a read-only mount themselves, through `statvfs` or
   `/proc/mounts`, may behave differently without appearing in the report.
 - A few operations that succeed on a read-only mount are reported too, such as
