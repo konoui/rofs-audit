@@ -27,14 +27,17 @@ var flagReaders = regexp.MustCompile(`\b(MNT_READONLY|__mnt_is_readonly|mnt_is_r
 	`__mnt_want_write|__mnt_want_write_file|mnt_get_write_access|mnt_get_write_access_file|file_get_write_access|` +
 	`security_file_open|security_inode_permission)\b`)
 
-// erofs is only searched in code that is not specific to another filesystem.
-var erofs = regexp.MustCompile(`\bEROFS\b`)
-var generic = regexp.MustCompile(`^(fs/[^/]+|fs/overlayfs/.+|(mm|kernel|ipc|io_uring|security)/.+)$`)
+// genericWords are only searched in code that is not specific to another
+// filesystem: new errors, and callers of the hooks. The audit records what the
+// callers do, but each one should be in the self-test if an application can
+// reach it.
+var genericWords = regexp.MustCompile(`\b(EROFS|mnt_want_write|mnt_want_write_file|do_dentry_open)\b`)
+var generic = regexp.MustCompile(`^(fs/[^/]+|fs/overlayfs/.+|(mm|kernel|ipc|io_uring|security|net/unix)/.+)$`)
 
 // hints quickly rule out files: each word above contains one of them.
 var hints = [][]byte{
 	[]byte("READONLY"), []byte("readonly"), []byte("want_write"), []byte("write_access"),
-	[]byte("security_file_open"), []byte("security_inode_permission"), []byte("EROFS"),
+	[]byte("dentry_open"), []byte("security_file_open"), []byte("security_inode_permission"), []byte("EROFS"),
 }
 
 // hooks are the functions that bpf/audit.bpf.c attaches to, with the
@@ -134,7 +137,7 @@ func check(root, list string) (problems, missing []string, err error) {
 				}
 				words := flagReaders.FindAllString(f.body, -1)
 				if generic.MatchString(rel) {
-					words = append(words, erofs.FindAllString(f.body, -1)...)
+					words = append(words, genericWords.FindAllString(f.body, -1)...)
 				}
 				for _, w := range words {
 					k := rel + " " + f.name + " " + w
@@ -210,6 +213,10 @@ func parse(src string) []function {
 			body.Reset()
 			if m := definition.FindStringSubmatch(head.String()); m != nil {
 				cur.name, cur.args = m[1], strings.Join(strings.Fields(m[2]), " ")
+				if strings.HasPrefix(cur.name, "SYSCALL_DEFINE") {
+					name, _, _ := strings.Cut(cur.args, ",")
+					cur.name = "sys_" + name
+				}
 			}
 		case strings.HasPrefix(line, "}") || strings.HasSuffix(strings.TrimSpace(line), ";") && !strings.HasPrefix(line, "\t"):
 			head.Reset()

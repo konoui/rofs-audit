@@ -86,7 +86,9 @@ func check() int {
 		if r.Unexpected() {
 			unexpected = append(unexpected, r.Op)
 		}
-		if r.Missed() {
+		if r.Skipped() {
+			verdict = "skipped"
+		} else if r.Missed() {
 			verdict = "MISSED"
 		} else if r.Extra() {
 			verdict = "ok (over-reported)"

@@ -26,5 +26,6 @@ var syscallTable = map[uint32]syscallInfo{
 	unix.SYS_REMOVEXATTR: {"removexattr", 1, 0}, unix.SYS_LREMOVEXATTR: {"lremovexattr", 1, 0},
 	unix.SYS_FSETXATTR: {"fsetxattr", 0, 1}, unix.SYS_FREMOVEXATTR: {"fremovexattr", 0, 1},
 	unix.SYS_IOCTL: {"ioctl", 0, 1}, unix.SYS_BIND: {"bind", 0, 0},
+	469:                     {"file_setattr", 2, 1},
 	unix.SYS_IO_URING_ENTER: {"io_uring_enter", 0, 0},
 }

@@ -49,6 +49,9 @@ It accepts Linux 5.15, 6.1, 6.6, 6.8, 6.12, 6.18, 6.19 and 7.0 to 7.3. It reject
 7.4, where `security_inode_permission()` has a new first argument that the eBPF
 program does not handle yet.
 
+It also lists the callers of the hooks. The audit records what they do, but a new one
+that applications can reach should be added to the self-test.
+
 The tool finds changes, it does not judge them: a new place has to be read and
 added to the list with a reason. It cannot see a check that uses none of the
 names it searches for. For the kernel of a distribution, run it on that
@@ -103,6 +106,10 @@ audit stops. There are two variants:
 `run` uses the light test if its temporary directory or `/` is on a writable
 overlayfs, as in most containers, and the full test otherwise. `check` always uses
 the full test and also compares the list with the kernel.
+
+The operations cover the callers of the hooks that an application can reach.
+Operations that the kernel or seccomp does not offer, such as io_uring in Docker,
+are skipped.
 
 Both notice a hook that does not fire or that misreads its arguments: disabling any
 one of the four hooks makes both fail. Only the full test notices if a kernel starts

@@ -1,6 +1,7 @@
 package selftest
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"unsafe"
@@ -14,6 +15,13 @@ type op struct {
 	refused bool // a read-only mount refuses it with EROFS
 	run     func(dir string) error
 }
+
+// errUnavailable is returned by operations that this kernel or the sandbox does
+// not offer. They cannot fail in a container either, so they are skipped.
+var errUnavailable = errors.New("not available")
+
+// uringOp is recorded under the name of a kernel thread.
+const uringOp = "io_uring_open"
 
 // bindMount is left out if the self-test does not mount anything.
 const bindMount = "bind_mount"
@@ -44,6 +52,52 @@ func onFD(f func(fd int) error) func(string) error {
 		defer unix.Close(fd)
 		return f(fd)
 	}
+}
+
+// setFsxattr is FS_IOC_FSSETXATTR with an empty struct fsxattr.
+func setFsxattr(fd int) error {
+	const request = 0x401c5820
+	var attr [28]byte
+	if _, _, e := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), request, uintptr(unsafe.Pointer(&attr))); e != 0 {
+		return e
+	}
+	return nil
+}
+
+// setFileAttr calls file_setattr(), new in Linux 6.17.
+func setFileAttr(dir string) error {
+	const number = 469 // on every architecture
+	path, err := unix.BytePtrFromString(file(dir))
+	if err != nil {
+		return err
+	}
+	cwd := unix.AT_FDCWD
+	var attr [24]byte
+	call := func(size uintptr) unix.Errno {
+		_, _, e := unix.Syscall6(number, uintptr(cwd), uintptr(unsafe.Pointer(path)), uintptr(unsafe.Pointer(&attr)), size, 0, 0)
+		return e
+	}
+	// The kernel rejects the size 0 with EINVAL. Anything else comes from an
+	// older kernel or from seccomp.
+	if call(0) != unix.EINVAL {
+		return errUnavailable
+	}
+	if e := call(unsafe.Sizeof(attr)); e != 0 {
+		return e
+	}
+	return nil
+}
+
+// dedupe asks to share the data of a file with itself.
+func dedupe(fd int) error {
+	request := unix.FileDedupeRange{Src_length: 1, Info: []unix.FileDedupeRangeInfo{{Dest_fd: int64(fd)}}}
+	if err := unix.IoctlFileDedupeRange(fd, &request); err != nil {
+		return err
+	}
+	if status := request.Info[0].Status; status < 0 {
+		return unix.Errno(-status)
+	}
+	return nil
 }
 
 // ops covers each way into the hooked functions, plus operations that must
@@ -106,6 +160,10 @@ var ops = []op{
 	{"ioctl_setflags", true, onFD(func(fd int) error {
 		return unix.IoctlSetPointerInt(fd, unix.FS_IOC_SETFLAGS, 0)
 	})},
+	{"ioctl_fsxattr", true, onFD(setFsxattr)},
+	{"file_setattr", true, setFileAttr},
+	{"dedupe", true, onFD(dedupe)},
+	{uringOp, true, uringOpen},
 	{"access_w", true, func(d string) error { return unix.Access(file(d), unix.W_OK) }},
 	{"access_w_dir", true, func(d string) error { return unix.Access(d, unix.W_OK) }},
 	{"access_r", false, func(d string) error { return unix.Access(file(d), unix.R_OK) }},

@@ -39,7 +39,10 @@ type Result struct {
 }
 
 // Missed reports a gap: the kernel refuses the operation, the audit is silent.
-func (r Result) Missed() bool { return r.ReadOnly == "EROFS" && !r.Recorded }
+func (r Result) Missed() bool { return r.ReadOnly == "EROFS" && !r.Recorded && !r.Skipped() }
+
+// Skipped reports an operation that is not available here.
+func (r Result) Skipped() bool { return r.Writable == errUnavailable.Error() }
 
 // Extra reports an operation that is recorded although it would succeed.
 func (r Result) Extra() bool { return r.ReadOnly != "EROFS" && r.Recorded }
@@ -47,7 +50,7 @@ func (r Result) Extra() bool { return r.ReadOnly != "EROFS" && r.Recorded }
 // Unexpected reports that the list used by the light test is wrong for this
 // kernel.
 func (r Result) Unexpected() bool {
-	return slices.ContainsFunc(ops, func(o op) bool { return o.name == r.Op && o.refused != (r.ReadOnly == "EROFS") })
+	return !r.Skipped() && slices.ContainsFunc(ops, func(o op) bool { return o.name == r.Op && o.refused != (r.ReadOnly == "EROFS") })
 }
 
 // overlayDir returns a directory on a writable overlayfs, or "". In a container
@@ -107,17 +110,28 @@ func Run(p *probe.Probe, full bool, other func(probe.Event)) ([]Result, error) {
 	if err := p.Flush(); err != nil {
 		return nil, err
 	}
-	recorded := map[int]bool{}
-	err = p.Drain(func(e probe.Event) {
-		name, ok := strings.CutPrefix(e.Comm, prefix)
-		if !ok {
-			other(e)
-		} else if i, err := strconv.Atoi(name); err == nil {
-			recorded[i] = true
-		}
-	})
-	if err != nil {
+	var events []probe.Event
+	if err := p.Drain(func(e probe.Event) { events = append(events, e) }); err != nil {
 		return nil, err
+	}
+	recorded := map[int]bool{}
+	var pid uint32 // the worker's, as seen by the host
+	for _, e := range events {
+		if name, ok := strings.CutPrefix(e.Comm, prefix); ok {
+			pid = e.PID
+			if i, err := strconv.Atoi(name); err == nil {
+				recorded[i] = true
+			}
+		}
+	}
+	for _, e := range events {
+		switch {
+		case strings.HasPrefix(e.Comm, prefix):
+		case e.PID == pid && strings.HasPrefix(e.Comm, uringWorker):
+			recorded[slices.IndexFunc(results, func(r Result) bool { return r.Op == uringOp })] = true
+		default:
+			other(e)
+		}
 	}
 	return results, compare(results, recorded)
 }
@@ -129,7 +143,7 @@ func compare(results []Result, recorded map[int]bool) error {
 	for i := range results {
 		r := &results[i]
 		r.Recorded = recorded[i]
-		if r.ReadOnly == "EROFS" {
+		if r.ReadOnly == "EROFS" && !r.Skipped() {
 			refused++
 		}
 		if r.Missed() {

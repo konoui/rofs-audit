@@ -1,5 +1,5 @@
-# Places in the kernel that read the read-only mount flag or return EROFS, and
-# why the audit does not miss anything there. Checked by kernelcheck.
+# Places in the kernel that read the read-only mount flag, return EROFS or call a
+# hook, and why the audit does not miss anything there. Checked by kernelcheck.
 #
 # file, function, symbol. "-" stands for macros.
 
@@ -100,3 +100,55 @@ fs/nfsd/vfs.c nfsd_permission __mnt_is_readonly
 
 # Kernel parameters, unrelated to mounts
 kernel/params.c param_set_bool_enable_only EROFS
+
+# Callers of the hooks that the self-test exercises
+fs/file_attr.c ioctl_fssetxattr mnt_want_write_file
+fs/file_attr.c ioctl_setflags mnt_want_write_file
+fs/file_attr.c sys_file_setattr mnt_want_write
+fs/ioctl.c ioctl_fssetxattr mnt_want_write_file
+fs/ioctl.c ioctl_setflags mnt_want_write_file
+fs/namei.c do_open mnt_want_write
+fs/namei.c do_renameat2 mnt_want_write
+fs/namei.c do_rmdir mnt_want_write
+fs/namei.c do_tmpfile mnt_want_write
+fs/namei.c do_unlinkat mnt_want_write
+fs/namei.c filename_create mnt_want_write
+fs/namei.c filename_renameat2 mnt_want_write
+fs/namei.c filename_rmdir mnt_want_write
+fs/namei.c filename_unlinkat mnt_want_write
+fs/namei.c lookup_open mnt_want_write
+fs/namei.c open_last_lookups mnt_want_write
+fs/open.c chmod_common mnt_want_write
+fs/open.c do_fchownat mnt_want_write
+fs/open.c finish_open do_dentry_open
+fs/open.c vfs_fchown mnt_want_write_file
+fs/open.c vfs_open do_dentry_open
+fs/open.c vfs_open_consume do_dentry_open
+fs/open.c vfs_truncate mnt_want_write
+fs/remap_range.c vfs_dedupe_file_range_one mnt_want_write_file
+fs/utimes.c vfs_utimes mnt_want_write
+fs/xattr.c file_removexattr mnt_want_write_file
+fs/xattr.c file_setxattr mnt_want_write_file
+fs/xattr.c filename_removexattr mnt_want_write
+fs/xattr.c filename_setxattr mnt_want_write
+fs/xattr.c path_removexattr mnt_want_write
+fs/xattr.c path_setxattr mnt_want_write
+fs/xattr.c sys_fremovexattr mnt_want_write_file
+fs/xattr.c sys_fsetxattr mnt_want_write_file
+
+# Caller of a hook, not in the self-test: setxattr through io_uring
+io_uring/xattr.c __io_setxattr mnt_want_write
+
+# Callers of the hooks that an application cannot reach on its root filesystem:
+# booting, the kernel's own files, message queues, the upper layer of an overlayfs
+fs/init.c init_chown mnt_want_write
+fs/namei.c __start_removing_path mnt_want_write
+fs/namei.c start_removing_path mnt_want_write
+fs/open.c backing_file_open do_dentry_open
+fs/open.c kernel_file_open do_dentry_open
+fs/open.c open_with_fake_path do_dentry_open
+fs/overlayfs/super.c ovl_get_indexdir mnt_want_write
+fs/overlayfs/super.c ovl_make_workdir mnt_want_write
+fs/overlayfs/util.c ovl_want_write mnt_want_write
+ipc/mqueue.c do_mq_open mnt_want_write
+ipc/mqueue.c sys_mq_unlink mnt_want_write

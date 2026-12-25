@@ -94,6 +94,7 @@ func TestChangesAreFound(t *testing.T) {
 		{"new reader in a macro", "include/x.h", "", "#define RO(m) \\\n\t(m->mnt_flags & MNT_READONLY)\n", "not reviewed: include/x.h - MNT_READONLY"},
 		{"new error", "kernel/x.c", "", "int new_call(void)\n{\n\treturn -EROFS;\n}\n", "not reviewed: kernel/x.c new_call EROFS"},
 		{"new argument", "security/security.c", "(struct inode *inode,", "(struct mnt_idmap *idmap, struct inode *inode,", "the arguments of security_inode_permission"},
+		{"new caller of a hook", "kernel/x.c", "", "SYSCALL_DEFINE2(new_call, int, a, int, b)\n{\n\treturn mnt_want_write(m);\n}\n", "not reviewed: kernel/x.c sys_new_call mnt_want_write"},
 		{"hook removed", "fs/namespace.c", "int mnt_want_write(", "int mnt_want_write2(", "mnt_want_write does not exist"},
 		{"hook before the check", "fs/open.c", "\terror = file_get_write_access(f);\n\treturn security_file_open(f);", "\tsecurity_file_open(f);\n\treturn file_get_write_access(f);", "do_dentry_open does not call"},
 		{"caller in the same file", "fs/namespace.c", "EXPORT_SYMBOL_GPL(mnt_want_write);", "int other(void)\n{\n\treturn mnt_want_write(m);\n}", "called in its own file, by other"},
