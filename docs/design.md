@@ -67,9 +67,13 @@ Any overlayfs mount counts, not only the process's current root. This includes
 bind mounts of the root filesystem and processes in a `chroot`. Device nodes,
 FIFOs and sockets are skipped where the kernel skips them too.
 
-One group of events is set aside and counted separately: those of a process named
-`runc:[...` whose root is not yet the container's. That is runc preparing the
-root filesystem, which it also does when the root will be read-only.
+Two groups of events are set aside and counted separately. In both, the root of
+the process is not the overlayfs that it writes to:
+
+- A process named `runc:[...`. That is runc preparing the root filesystem, which it
+  also does when the root will be read-only.
+- A process whose cgroup is known and is not a container's, such as `dockerd`
+  creating `/etc/hosts`. If the cgroup cannot be determined, the event is reported.
 
 ### 4. No event is lost
 

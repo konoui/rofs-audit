@@ -18,7 +18,7 @@ VIOLATIONS: the operations above need a writable volume or a change before readO
 
 ## Requirements
 
-- Linux 5.15 or later with BTF; on arm64, 6.4 or later
+- Linux 5.15 to 7.3 with BTF; on arm64, 6.4 or later
 - A kernel built without LTO, and a readable kernel configuration
   (`/proc/config.gz` or `/boot/config-*`) to confirm it
 - Containers with an overlayfs root filesystem
@@ -27,8 +27,8 @@ VIOLATIONS: the operations above need a writable volume or a change before readO
 
 If the kernel lacks a required feature, rofs-audit exits with an error.
 
-So far it has only been tested on x86-64, with Ubuntu 6.8 and AWS 6.17 kernels.
-arm64 and real container runtimes are untested.
+It is tested with Docker (runc) on Ubuntu 24.04, on x86-64 and arm64. Other
+container runtimes are untested.
 
 AWS Fargate does not allow eBPF. Audit the same image on another host instead.
 
@@ -113,7 +113,7 @@ printed to standard error. The exit code does not change.
 
 The eBPF programs are attached to the kernel functions that check whether a mount
 is writable. Operations on overlayfs are recorded; writes to volumes on other
-filesystems are not.
+filesystems are not. The container runtime's own operations are counted separately.
 
 Before each audit, a self-test runs about 40 operations on a read-only overlayfs
 mount and on a writable one. If the read-only mount refuses an operation that
@@ -132,7 +132,8 @@ rofs-audit did not record, the audit does not start.
 - A few operations that succeed on a read-only mount are reported too, such as
   opening an existing file for reading with `O_CREAT`.
 - On kernels running with `preempt=full`, heavy writes anywhere on the host can make
-  the result `INCOMPLETE`. If that happens, switch to `voluntary` during the audit:
+  the result `INCOMPLETE`. If that happens and the kernel offers it, switch to
+  `voluntary` during the audit:
   `echo voluntary | sudo tee /sys/kernel/debug/sched/preempt`.
 - Paths are shown as the application passed them, without resolving symbolic links.
   They can be missing, for example for io_uring.

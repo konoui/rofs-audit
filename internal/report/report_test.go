@@ -79,3 +79,21 @@ func TestTextEscapesControlCharacters(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyKnownHostProcessesAreIgnored(t *testing.T) {
+	r := New(paths{1: "/docker/" + idA, 2: "/system.slice/docker.service"}, "")
+	r.Add(probe.Event{Cgroup: 2, Comm: "dockerd", Path: "/etc/hosts"})
+	if r.HasViolations() {
+		t.Fatal("an operation of the runtime counted as a violation")
+	}
+	for _, e := range []probe.Event{
+		{Cgroup: 1, Path: "/container"},
+		{Cgroup: 2, Path: "/root", ContainerRoot: true},
+		{Cgroup: 3, Path: "/unknown"},
+	} {
+		r.Add(e)
+	}
+	if got := r.Entries(); len(got) != 3 {
+		t.Fatalf("unexpected entries: %+v", got)
+	}
+}

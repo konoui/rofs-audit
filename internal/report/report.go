@@ -38,9 +38,12 @@ type group struct {
 	ids   []probe.ID
 }
 
-// container is what a cgroup is called in the report; id is empty if the
-// cgroup does not belong to a known container.
-type container struct{ id, name string }
+// container is what a cgroup is called in the report. If the cgroup is known
+// but not a container's, host is set; if it is unknown, only name is.
+type container struct {
+	id, name string
+	host     bool
+}
 
 // Report collects events. Complete must be set by the caller once it knows
 // that no event was lost.
@@ -50,7 +53,7 @@ type Report struct {
 	filter     string
 	containers map[uint64]container // by cgroup ID
 	groups     map[key]*group
-	setup      int
+	ignored    int // operations by the runtime and other host processes
 }
 
 // New returns an empty report. With filter, containers whose ID does not
@@ -61,11 +64,12 @@ func New(r Resolver, filter string) *Report {
 
 // Add records one event.
 func (r *Report) Add(e probe.Event) {
-	if isRuntimeSetup(e) {
-		r.setup++
+	// Before anything else: a short-lived container may soon be gone.
+	c := r.container(e.Cgroup)
+	if isRuntimeSetup(e) || c.host && !e.ContainerRoot {
+		r.ignored++
 		return
 	}
-	c := r.container(e.Cgroup)
 	// An event is only dropped if it certainly belongs to another container.
 	if r.filter != "" && c.id != "" && !strings.Contains(c.id, r.filter) {
 		return
@@ -88,6 +92,7 @@ func (r *Report) container(cgroupID uint64) container {
 	if !ok {
 		path := r.resolver.Path(cgroupID)
 		c.id = cgroup.ContainerID(path)
+		c.host = path != "" && c.id == ""
 		c.name = cmp.Or(c.id, path, fmt.Sprintf("cgroup %d", cgroupID))
 		r.containers[cgroupID] = c
 	}
@@ -148,10 +153,10 @@ func (r *Report) WriteJSON(w io.Writer) error {
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)
 	return enc.Encode(struct {
-		Verdict      string  `json:"verdict"`
-		RuntimeSetup int     `json:"runtime_setup_ignored"`
-		Violations   []Entry `json:"violations"`
-	}{verdict, r.setup, r.Entries()})
+		Verdict    string  `json:"verdict"`
+		Ignored    int     `json:"ignored_outside_containers"`
+		Violations []Entry `json:"violations"`
+	}{verdict, r.ignored, r.Entries()})
 }
 
 // WriteText writes the report for people.
@@ -169,8 +174,8 @@ func (r *Report) WriteText(w io.Writer) error {
 		}
 		fmt.Fprintln(w)
 	}
-	if r.setup > 0 {
-		fmt.Fprintf(w, "Ignored %d operations by runc while it set up containers.\n", r.setup)
+	if r.ignored > 0 {
+		fmt.Fprintf(w, "Ignored %d operations by the container runtime and other processes outside of containers.\n", r.ignored)
 	}
 	_, message := r.verdict()
 	_, err := fmt.Fprintln(w, message)
