@@ -1,0 +1,42 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Kernel
+        run: |
+          uname -a
+          sudo cat /sys/kernel/debug/sched/preempt || true
+          docker info --format '{{.Driver}} {{.DefaultRuntime}} cgroup v{{.CgroupVersion}}'
+      - run: go vet ./...
+      - run: go test ./...
+      - run: CGO_ENABLED=0 go build ./cmd/rofs-audit
+      - name: Self-test on the host
+        run: sudo ./rofs-audit check
+      - name: Self-test in a container
+        if: ${{ !cancelled() }}
+        run: |
+          docker run --rm --privileged --cgroupns=host \
+            -v "$PWD/rofs-audit:/rofs-audit:ro" -v /boot:/boot:ro \
+            alpine /rofs-audit check
+      - name: Audit containers
+        if: ${{ !cancelled() }}
+        run: .github/audit-containers.sh

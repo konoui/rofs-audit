@@ -1,0 +1,108 @@
+# Design
+
+## Claim
+
+> If an audit ends with `CLEAN`, nothing that ran during it would have failed
+> with `EROFS` had the container's root mount been read-only.
+
+This holds if the four conditions below hold. Opening a file for writing is what
+fails, not the writes that follow. A file that was opened before the audit is
+therefore not reported, and the claim is only useful for containers started
+during the audit.
+
+### 1. The hooks cover every place where the mount flag matters
+
+A read-only root filesystem is a mount with `MNT_READONLY`. The flag is read,
+directly or through `__mnt_is_readonly()`, by:
+
+| Reader | Effect on an application | Covered by |
+|---|---|---|
+| `mnt_want_write()` | create, delete, rename, chmod, ... fail | hook `mnt_want_write` |
+| `mnt_want_write_file()` | fchown, fsetxattr, ... fail | hook `mnt_want_write_file` |
+| write access taken in `do_dentry_open()` | open for writing fails | hook `security_file_open` |
+| `faccessat()` | `access(W_OK)` fails | hook `security_inode_permission` |
+| `touch_atime()`, `file_update_time()` | none, the error is discarded | not needed |
+| `statfs`, `/proc/*/mounts` | the flag is visible, nothing fails | **out of scope** |
+| mount and remount, nfsd, creating an overlayfs | needs privileges | **out of scope** |
+
+The last two hooks run after the check rather than at it. Between the check and
+the hook an operation can only fail for a reason that also applies without the
+read-only flag.
+
+Several operations fail with `EROFS` on a read-only mount although they also fail
+on a writable one, for example `unlink` of a missing file (`ENOENT`). They are
+reported, because an application may tolerate one error and not the other.
+
+The table comes from a search of the kernel source. `tools/kernelcheck` repeats
+the search and fails if it finds a place that is not in
+[reviewed.txt](../tools/kernelcheck/reviewed.txt), or if a hooked function has
+other arguments, is called from its own file or has moved to the other side of
+the check:
+
+```sh
+git clone --depth 1 --filter=blob:none --sparse -b v6.18 https://github.com/torvalds/linux
+git -C linux sparse-checkout set fs include ipc kernel mm security block init io_uring lib net virt
+go run ./tools/kernelcheck linux
+```
+
+It accepts Linux 5.15, 6.1, 6.6, 6.8, 6.12, 6.18, 6.19 and 7.0 to 7.3. It rejects
+7.4, where `security_inode_permission()` has a new first argument that the eBPF
+program does not handle yet.
+
+The tool finds changes, it does not judge them: a new place has to be read and
+added to the list with a reason. It cannot see a check that uses none of the
+names it searches for. For the kernel of a distribution, run it on that
+distribution's source.
+
+### 2. No call bypasses a hook
+
+The hooked functions are defined in a different source file from their callers.
+Without link-time optimization the compiler cannot copy them into a caller, so
+every call reaches the function's entry. `CONFIG_LTO_NONE` is read from the
+running kernel; without it the audit does not start.
+
+### 3. The filter only errs towards reporting
+
+Any overlayfs mount counts, not only the process's current root. This includes
+bind mounts of the root filesystem and processes in a `chroot`. Device nodes,
+FIFOs and sockets are skipped where the kernel skips them too.
+
+One group of events is set aside and counted separately: those of a process named
+`runc:[...` whose root is not yet the container's. That is runc preparing the
+root filesystem, which it also does when the root will be read-only.
+
+### 4. No event is lost
+
+A repeated operation is sent to user space only once. Operations that other
+processes perform during the self-test are therefore kept for the report.
+
+A full event buffer and skipped hook calls are both counted by the kernel. If
+either count is not zero, the result is `INCOMPLETE` and the exit code is 2.
+
+The kernel skips a hook if a task is preempted inside it and another task on the
+same CPU reaches the same hook. With `preempt=full` and a very high write rate
+this is common, and the audit then ends as `INCOMPLETE`. In a stress test with
+`preempt=voluntary`, 480,000 of 480,000 operations were counted.
+
+## Self-test
+
+The conditions are the argument; the self-test tries to refute it. It runs each
+operation on a read-only overlayfs, to learn what the kernel does, and on a
+writable one with the audit attached. Passing does not prove the claim, but a
+single missed operation disproves it for that kernel, and the audit stops.
+
+Disabling any one of the four hooks makes the self-test fail.
+
+## Known over-reporting
+
+These succeed on a read-only mount but may be listed:
+
+- opening an existing file for reading with `O_CREAT`
+- opening a FIFO for writing
+- `mkdir` of an existing directory (it fails with `EEXIST` either way)
+
+## Limits of the path column
+
+The path is the one the application passed, combined with its working directory.
+Symbolic links are not resolved, components longer than 63 bytes are cut, and it
+is empty for `bind()` and io_uring. The operation is reported in any case.

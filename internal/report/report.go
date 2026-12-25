@@ -1,0 +1,192 @@
+// Package report groups recorded operations by container and path.
+package report
+
+import (
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/konoui/rofs-audit/internal/cgroup"
+	"github.com/konoui/rofs-audit/internal/probe"
+)
+
+// Resolver names the cgroup of an event.
+type Resolver interface{ Path(id uint64) string }
+
+// Entry is one kind of operation on one path.
+type Entry struct {
+	Container  string `json:"container"` // container ID, or the cgroup if there is none
+	PID        uint32 `json:"first_pid"` // host PID of the first process that did this
+	Process    string `json:"process"`   // thread name
+	Executable string `json:"executable"`
+	Parent     string `json:"parent"` // process name of the parent
+	Operation  string `json:"operation"`
+	Path       string `json:"path"` // empty if it could not be determined
+	Count      uint64 `json:"count"`
+}
+
+type key struct{ container, process, executable, parent, operation, path string }
+
+type group struct {
+	pid   uint32
+	count uint64
+	ids   []probe.ID
+}
+
+// container is what a cgroup is called in the report; id is empty if the
+// cgroup does not belong to a known container.
+type container struct{ id, name string }
+
+// Report collects events. Complete must be set by the caller once it knows
+// that no event was lost.
+type Report struct {
+	Complete   bool
+	resolver   Resolver
+	filter     string
+	containers map[uint64]container // by cgroup ID
+	groups     map[key]*group
+	setup      int
+}
+
+// New returns an empty report. With filter, containers whose ID does not
+// contain it are left out.
+func New(r Resolver, filter string) *Report {
+	return &Report{resolver: r, filter: filter, containers: map[uint64]container{}, groups: map[key]*group{}}
+}
+
+// Add records one event.
+func (r *Report) Add(e probe.Event) {
+	if isRuntimeSetup(e) {
+		r.setup++
+		return
+	}
+	c := r.container(e.Cgroup)
+	// An event is only dropped if it certainly belongs to another container.
+	if r.filter != "" && c.id != "" && !strings.Contains(c.id, r.filter) {
+		return
+	}
+	k := key{c.name, e.Comm, e.Executable, e.Parent, e.Operation, e.Path}
+	g := r.groups[k]
+	if g == nil {
+		g = &group{pid: e.PID}
+		r.groups[k] = g
+	}
+	g.count++
+	// The same ID comes again if the kernel's table of counters is full.
+	if !slices.Contains(g.ids, e.ID) {
+		g.ids = append(g.ids, e.ID)
+	}
+}
+
+func (r *Report) container(cgroupID uint64) container {
+	c, ok := r.containers[cgroupID]
+	if !ok {
+		path := r.resolver.Path(cgroupID)
+		c.id = cgroup.ContainerID(path)
+		c.name = cmp.Or(c.id, path, fmt.Sprintf("cgroup %d", cgroupID))
+		r.containers[cgroupID] = c
+	}
+	return c
+}
+
+// Count fills in how often each operation happened. The hooks overlap for
+// some operations, so this is the highest count of one hook, not the sum.
+func (r *Report) Count(count func(probe.ID) uint64) {
+	for _, g := range r.groups {
+		g.count = 0
+		for _, id := range g.ids {
+			g.count = max(g.count, count(id))
+		}
+	}
+}
+
+// isRuntimeSetup matches runc preparing a root filesystem before it enters it.
+// A container with a read-only root goes through the same steps, before the
+// remount.
+func isRuntimeSetup(e probe.Event) bool {
+	return !e.ContainerRoot && strings.HasPrefix(e.Comm, "runc:[")
+}
+
+// HasViolations reports whether anything would have failed.
+func (r *Report) HasViolations() bool { return len(r.groups) > 0 }
+
+// Entries returns the violations in a stable order.
+func (r *Report) Entries() []Entry {
+	out := make([]Entry, 0, len(r.groups))
+	for k, g := range r.groups {
+		out = append(out, Entry{k.container, g.pid, k.process, k.executable, k.parent, k.operation, k.path, g.count})
+	}
+	slices.SortFunc(out, func(a, b Entry) int {
+		return cmp.Or(
+			strings.Compare(a.Container, b.Container), strings.Compare(a.Path, b.Path),
+			strings.Compare(a.Operation, b.Operation), strings.Compare(a.Process, b.Process),
+			strings.Compare(a.Executable, b.Executable), strings.Compare(a.Parent, b.Parent))
+	})
+	return out
+}
+
+// verdict returns the result as a keyword and as a sentence.
+func (r *Report) verdict() (name, message string) {
+	switch {
+	case !r.Complete:
+		return "incomplete", "INCOMPLETE: some operations were not recorded."
+	case r.HasViolations():
+		return "violations", "VIOLATIONS: the operations above need a writable volume or a change before readOnlyRootFilesystem is enabled."
+	}
+	return "clean", "CLEAN: nothing that ran during this audit would have failed with EROFS."
+}
+
+// WriteJSON writes the report for other programs.
+func (r *Report) WriteJSON(w io.Writer) error {
+	verdict, _ := r.verdict()
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	return enc.Encode(struct {
+		Verdict      string  `json:"verdict"`
+		RuntimeSetup int     `json:"runtime_setup_ignored"`
+		Violations   []Entry `json:"violations"`
+	}{verdict, r.setup, r.Entries()})
+}
+
+// WriteText writes the report for people.
+func (r *Report) WriteText(w io.Writer) error {
+	if entries := r.Entries(); len(entries) > 0 {
+		t := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(t, "CONTAINER\tPID\tPROCESS\tEXECUTABLE\tPARENT\tOPERATION\tPATH\tCOUNT")
+		for _, e := range entries {
+			fmt.Fprintf(t, "%s\t%d\t%s\t%s\t%s\t%s\t%s\t%d\n",
+				printable(short(e.Container)), e.PID, printable(e.Process), printable(cmp.Or(e.Executable, "(unknown)")),
+				printable(e.Parent), e.Operation, printable(cmp.Or(e.Path, "(unknown)")), e.Count)
+		}
+		if err := t.Flush(); err != nil {
+			return err
+		}
+		fmt.Fprintln(w)
+	}
+	if r.setup > 0 {
+		fmt.Fprintf(w, "Ignored %d operations by runc while it set up containers.\n", r.setup)
+	}
+	_, message := r.verdict()
+	_, err := fmt.Fprintln(w, message)
+	return err
+}
+
+// printable escapes control characters. Containers choose these names, so they
+// must not be able to forge lines or send commands to the reader's terminal.
+func printable(s string) string {
+	q := strconv.Quote(s)
+	return strings.ReplaceAll(q[1:len(q)-1], `\"`, `"`)
+}
+
+func short(id string) string {
+	if cgroup.ContainerID(id) == id && len(id) == 64 {
+		return id[:12]
+	}
+	return id
+}

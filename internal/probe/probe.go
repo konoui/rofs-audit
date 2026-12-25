@@ -1,0 +1,233 @@
+// Package probe loads the eBPF program and turns its records into events.
+package probe
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"strings"
+	"unsafe"
+
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/link"
+	"github.com/cilium/ebpf/ringbuf"
+	"github.com/cilium/ebpf/rlimit"
+	"golang.org/x/sys/unix"
+)
+
+// ErrLTO means the kernel was built with link-time optimization, so a hooked
+// function may have been copied into its callers and calls could be missed.
+var ErrLTO = errors.New("kernel was built with LTO: hooks could miss calls")
+
+// rawEvent mirrors struct event in bpf/audit.bpf.c. Both supported
+// architectures are little-endian, so records are copied into it as they are.
+type rawEvent struct {
+	Cgroup        uint64
+	Dev           uint32
+	Syscall       int32
+	Hook          uint8
+	ContainerRoot uint8
+	Components    uint8
+	Truncated     uint8
+	ExeComponents uint8
+	ExeTruncated  uint8
+	_             [2]byte
+	Comm          [16]byte
+	Parent        [16]byte
+	Arg           [256]byte
+	Base          [16][64]byte
+	Exe           [16][64]byte
+	Tgid, Tid     uint32
+	ID            ID
+}
+
+// ID identifies an operation, however often it is repeated.
+type ID [2]uint64
+
+// Event is an operation that a read-only mount would have refused. It is
+// reported once; Probe.Count tells how often it happened.
+type Event struct {
+	ID            ID
+	Cgroup        uint64
+	PID           uint32 // of the first occurrence, as seen by the host
+	Operation     string // "open", "mkdirat", ...
+	Comm          string // thread name
+	Executable    string // empty for kernel threads
+	Parent        string // process name of the parent
+	Path          string // best effort; empty when it could not be determined
+	ContainerRoot bool   // the process runs with this overlayfs as its root
+}
+
+// Probe is a running audit.
+type Probe struct {
+	coll   *ebpf.Collection
+	links  []link.Link
+	reader *ringbuf.Reader
+	record ringbuf.Record // reused by Drain
+}
+
+// programs lists every hook. All of them must attach.
+var programs = []string{"want_write", "want_write_file", "open_write", "access_write"}
+
+// Start checks the kernel, loads the programs and attaches every hook. It
+// fails if any of this is not possible: a partial audit is never started.
+func Start() (*Probe, error) {
+	// Only needed before Linux 5.11. If it matters, loading fails below.
+	memlockErr := rlimit.RemoveMemlock()
+	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(object))
+	if err != nil {
+		return nil, fmt.Errorf("read the embedded eBPF object: %w", err)
+	}
+	coll, err := ebpf.NewCollection(spec)
+	if err != nil {
+		if strings.Contains(err.Error(), "kconfig") {
+			return nil, fmt.Errorf("cannot confirm that the kernel was built without LTO; "+
+				"mount the host's /boot read-only if /proc/config.gz does not exist: %w", err)
+		}
+		return nil, fmt.Errorf("load eBPF programs (this needs root or CAP_BPF, CAP_PERFMON and CAP_SYS_ADMIN): %w",
+			errors.Join(err, memlockErr))
+	}
+	p := &Probe{coll: coll}
+	if err := p.attach(); err != nil {
+		p.Close()
+		return nil, err
+	}
+	return p, nil
+}
+
+func (p *Probe) attach() error {
+	none, err := p.coll.Programs["lto_none"].Run(&ebpf.RunOptions{})
+	if err != nil {
+		return fmt.Errorf("check the kernel configuration: %w", err)
+	}
+	if none != 1 {
+		return ErrLTO
+	}
+	table := p.coll.Maps["syscalls"]
+	for nr, s := range syscallTable {
+		if err := table.Put(nr, [2]uint8{s.path, s.dirfd}); err != nil {
+			return fmt.Errorf("fill the syscall table: %w", err)
+		}
+	}
+	if p.reader, err = ringbuf.NewReader(p.coll.Maps["events"]); err != nil {
+		return fmt.Errorf("open the event buffer: %w", err)
+	}
+	for _, name := range programs {
+		l, err := link.AttachTracing(link.TracingOptions{Program: p.coll.Programs[name]})
+		if err != nil {
+			return fmt.Errorf("attach %s: %w", name, err)
+		}
+		p.links = append(p.links, l)
+	}
+	return nil
+}
+
+// Flush makes Drain return once every event recorded so far has been read.
+func (p *Probe) Flush() error { return p.reader.Flush() }
+
+// Drain passes events to f until Flush is called and everything recorded
+// before that has been read.
+func (p *Probe) Drain(f func(Event)) error {
+	for {
+		err := p.reader.ReadInto(&p.record)
+		if errors.Is(err, ringbuf.ErrFlushed) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read events: %w", err)
+		}
+		e, err := decode(p.record.RawSample)
+		if err != nil {
+			return err
+		}
+		f(e)
+	}
+}
+
+// Count returns how often an operation happened so far.
+func (p *Probe) Count(id ID) uint64 {
+	var n uint64
+	if err := p.coll.Maps["counts"].Lookup(id, &n); err != nil {
+		return 1 // the map was full; the operation is reported once per event
+	}
+	return n
+}
+
+// Lost returns how many operations went unrecorded, because the event buffer
+// was full or because a hook did not run. Unless both are zero, the audit
+// proves nothing.
+func (p *Probe) Lost() (dropped, missed uint64, err error) {
+	if err := p.coll.Maps["dropped"].Lookup(uint32(0), &dropped); err != nil {
+		return 0, 0, fmt.Errorf("read the drop counter: %w", err)
+	}
+	for _, name := range programs {
+		s, err := p.coll.Programs[name].Stats()
+		if err != nil {
+			return 0, 0, fmt.Errorf("read the miss counter of %s: %w", name, err)
+		}
+		missed += s.RecursionMisses
+	}
+	return dropped, missed, nil
+}
+
+// Detach stops recording. Events already recorded can still be read.
+func (p *Probe) Detach() error {
+	var errs []error
+	for _, l := range p.links {
+		errs = append(errs, l.Close())
+	}
+	p.links = nil
+	return errors.Join(errs...)
+}
+
+// Close releases everything.
+func (p *Probe) Close() {
+	_ = p.Detach()
+	if p.reader != nil {
+		_ = p.reader.Close()
+	}
+	p.coll.Close()
+}
+
+func decode(b []byte) (Event, error) {
+	var r rawEvent
+	raw := unsafe.Slice((*byte)(unsafe.Pointer(&r)), unsafe.Sizeof(r))
+	if len(b) < len(raw) {
+		return Event{}, fmt.Errorf("decode event: got %d bytes, want %d", len(b), len(raw))
+	}
+	copy(raw, b)
+	op := fmt.Sprintf("syscall %d", r.Syscall)
+	if s, ok := syscallTable[uint32(r.Syscall)]; ok {
+		op = s.name
+	}
+	return Event{
+		ID: r.ID, Cgroup: r.Cgroup, PID: r.Tgid,
+		Operation: op, Comm: unix.ByteSliceToString(r.Comm[:]),
+		Executable: names(r.Exe[:], r.ExeComponents, r.ExeTruncated), Parent: unix.ByteSliceToString(r.Parent[:]),
+		Path: joinPath(&r), ContainerRoot: r.ContainerRoot == 1,
+	}, nil
+}
+
+func joinPath(r *rawEvent) string {
+	arg := unix.ByteSliceToString(r.Arg[:])
+	if strings.HasPrefix(arg, "/") {
+		return arg
+	}
+	path := names(r.Base[:], r.Components, r.Truncated)
+	if arg != "" {
+		path += "/" + arg
+	}
+	return path
+}
+
+// names joins path components that are stored deepest first.
+func names(components [][64]byte, used, truncated uint8) string {
+	var b strings.Builder
+	if truncated == 1 {
+		b.WriteString("...")
+	}
+	for i := min(int(used), len(components)) - 1; i >= 0; i-- {
+		b.WriteString("/" + unix.ByteSliceToString(components[i][:]))
+	}
+	return b.String()
+}

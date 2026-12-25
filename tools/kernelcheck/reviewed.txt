@@ -1,0 +1,102 @@
+# Places in the kernel that read the read-only mount flag or return EROFS, and
+# why the audit does not miss anything there. Checked by kernelcheck.
+#
+# file, function, symbol. "-" stands for macros.
+
+# Hooked: mnt_want_write() and what it calls
+fs/namespace.c mnt_want_write __mnt_want_write
+fs/namespace.c mnt_want_write mnt_get_write_access
+fs/namespace.c __mnt_want_write EROFS
+fs/namespace.c __mnt_want_write mnt_is_readonly
+fs/namespace.c mnt_get_write_access EROFS
+fs/namespace.c mnt_get_write_access mnt_is_readonly
+fs/namespace.c mnt_is_readonly __mnt_is_readonly
+fs/namespace.c __mnt_is_readonly MNT_READONLY
+
+# Hooked: mnt_want_write_file() and what it calls
+fs/namespace.c mnt_want_write_file __mnt_want_write_file
+fs/namespace.c mnt_want_write_file mnt_get_write_access_file
+fs/namespace.c __mnt_want_write_file EROFS
+fs/namespace.c __mnt_want_write_file __mnt_is_readonly
+fs/namespace.c __mnt_want_write_file __mnt_want_write
+fs/namespace.c mnt_get_write_access_file EROFS
+fs/namespace.c mnt_get_write_access_file __mnt_is_readonly
+fs/namespace.c mnt_get_write_access_file mnt_get_write_access
+
+# Hooked: open for writing, by security_file_open() after the check
+fs/open.c do_dentry_open __mnt_want_write
+fs/open.c do_dentry_open file_get_write_access
+fs/open.c do_dentry_open security_file_open
+fs/open.c file_get_write_access mnt_get_write_access
+
+# Hooked: access(W_OK), by security_inode_permission() before the check
+fs/open.c do_faccessat EROFS
+fs/open.c do_faccessat __mnt_is_readonly
+fs/namei.c inode_permission security_inode_permission
+
+# Path lookup only, never asks for write access
+fs/namei.c lookup_inode_permission_may_exec security_inode_permission
+
+# Creating a file: follows a failed mnt_want_write(), which is hooked
+fs/namei.c lookup_open EROFS
+
+# Timestamps: the error is discarded, the operation succeeds
+fs/inode.c touch_atime __mnt_want_write
+fs/inode.c touch_atime mnt_get_write_access
+fs/inode.c file_update_time __mnt_want_write_file
+fs/inode.c __file_update_time __mnt_want_write_file
+fs/inode.c __file_update_time mnt_get_write_access_file
+fs/inode.c file_update_time_flags mnt_get_write_access_file
+
+# Only shows the flag (statfs, /proc/*/mounts, statmount)
+fs/statfs.c flags_by_mnt MNT_READONLY
+fs/proc_namespace.c show_mountinfo MNT_READONLY
+fs/proc_namespace.c show_vfsmnt __mnt_is_readonly
+fs/namespace.c mnt_to_attr_flags MNT_READONLY
+
+# Mounting and remounting: out of scope
+include/linux/mount.h - MNT_READONLY
+fs/namespace.c attr_flags_to_mnt_flags MNT_READONLY
+fs/namespace.c can_change_locked_flags MNT_READONLY
+fs/namespace.c change_mount_ro_state MNT_READONLY
+fs/namespace.c change_mount_ro_state __mnt_is_readonly
+fs/namespace.c init_mount_tree MNT_READONLY
+fs/namespace.c knullfs_file_mount MNT_READONLY
+fs/namespace.c lock_mnt_tree MNT_READONLY
+fs/namespace.c mnt_allow_writers MNT_READONLY
+fs/namespace.c mnt_already_visible MNT_READONLY
+fs/namespace.c mnt_make_readonly MNT_READONLY
+fs/namespace.c mnt_warn_timestamp_expiry __mnt_is_readonly
+fs/namespace.c mount_setattr_commit MNT_READONLY
+fs/namespace.c mount_setattr_prepare MNT_READONLY
+fs/namespace.c path_mount MNT_READONLY
+fs/namespace.c sb_prepare_remount_readonly MNT_READONLY
+
+# Creating or remounting an overlayfs: out of scope
+fs/overlayfs/params.c ovl_mount_dir_check __mnt_is_readonly
+fs/overlayfs/params.c ovl_parse_param_upperdir __mnt_is_readonly
+fs/overlayfs/params.c ovl_reconfigure EROFS
+fs/overlayfs/super.c ovl_get_layers MNT_READONLY
+fs/overlayfs/super.c ovl_get_upper __mnt_is_readonly
+fs/overlayfs/super.c ovl_remount EROFS
+
+# overlayfs: about its upper layer, not about the container's mount
+fs/overlayfs/copy_up.c ovl_copy_up_one EROFS
+fs/overlayfs/dir.c ovl_clear_empty EROFS
+fs/overlayfs/dir.c ovl_create_over_whiteout EROFS
+fs/overlayfs/dir.c ovl_remove_and_whiteout EROFS
+fs/overlayfs/util.c ovl_get_write_access mnt_get_write_access
+
+# The superblock is read-only, not the mount
+fs/namei.c sb_permission EROFS
+security/integrity/ima/ima_appraise.c ima_fix_xattr EROFS
+
+# acct(): the file was opened for writing just before, which is hooked
+kernel/acct.c acct_on __mnt_want_write
+kernel/acct.c acct_on mnt_get_write_access
+
+# NFS server: out of scope
+fs/nfsd/vfs.c nfsd_permission __mnt_is_readonly
+
+# Kernel parameters, unrelated to mounts
+kernel/params.c param_set_bool_enable_only EROFS

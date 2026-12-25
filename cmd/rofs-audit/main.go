@@ -1,0 +1,205 @@
+// rofs-audit reports what would break if a container's root filesystem were
+// read-only, without making it read-only.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"github.com/konoui/rofs-audit/internal/cgroup"
+	"github.com/konoui/rofs-audit/internal/probe"
+	"github.com/konoui/rofs-audit/internal/report"
+	"github.com/konoui/rofs-audit/internal/selftest"
+)
+
+var version = "dev"
+
+const (
+	exitClean      = 0
+	exitViolations = 1
+	exitError      = 2 // the audit could not run, or its result is not reliable
+)
+
+const usage = `Usage:
+  rofs-audit check                  verify that this kernel can be audited reliably
+  rofs-audit run [flags]            check, then audit until interrupted
+  rofs-audit version
+
+Flags for run:
+`
+
+func main() { os.Exit(run(os.Args[1:])) }
+
+func run(args []string) int {
+	if len(args) == 0 {
+		args = []string{"help"}
+	}
+	switch args[0] {
+	case selftest.WorkerArg:
+		if len(args) != 2 {
+			return fail(errors.New("internal command"))
+		}
+		return fail(selftest.Worker(args[1]))
+	case "check":
+		return check()
+	case "run":
+		return audit(args[1:])
+	case "version":
+		fmt.Println(version)
+		return exitClean
+	}
+	fmt.Fprint(os.Stderr, usage)
+	flags, _ := auditFlags()
+	flags.PrintDefaults()
+	return exitError
+}
+
+func fail(err error) int {
+	if err == nil {
+		return exitClean
+	}
+	fmt.Fprintln(os.Stderr, "rofs-audit:", err)
+	return exitError
+}
+
+func check() int {
+	p, err := probe.Start()
+	if err != nil {
+		return fail(err)
+	}
+	defer p.Close()
+	results, err := selftest.Run(p, func(probe.Event) {})
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "OPERATION\tREAD-ONLY\tWRITABLE\tRECORDED\tRESULT")
+	for _, r := range results {
+		verdict := "ok"
+		if r.Missed() {
+			verdict = "MISSED"
+		} else if r.Extra() {
+			verdict = "ok (over-reported)"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%t\t%s\n", r.Op, r.ReadOnly, r.Writable, r.Recorded, verdict)
+	}
+	w.Flush()
+	if err != nil {
+		return fail(err)
+	}
+	if code := fail(lossError(p)); code != exitClean {
+		return code
+	}
+	fmt.Println("\nPASS: every operation that the read-only mount refused was recorded.")
+	return exitClean
+}
+
+func lossError(p *probe.Probe) error {
+	dropped, missed, err := p.Lost()
+	if err != nil {
+		return err
+	}
+	if dropped+missed > 0 {
+		return fmt.Errorf("the result is not reliable, run the audit again: "+
+			"%d operations did not fit in the event buffer, %d hook calls were skipped by the kernel", dropped, missed)
+	}
+	return nil
+}
+
+type auditOptions struct {
+	duration  time.Duration
+	container string
+	json      bool
+}
+
+func auditFlags() (*flag.FlagSet, *auditOptions) {
+	o := &auditOptions{}
+	f := flag.NewFlagSet("run", flag.ContinueOnError)
+	f.DurationVar(&o.duration, "duration", 0, "stop after this long (default: until interrupted)")
+	f.StringVar(&o.container, "container", "", "only report containers whose ID contains this text")
+	f.BoolVar(&o.json, "json", false, "print the report as JSON")
+	return f, o
+}
+
+func audit(args []string) int {
+	flags, opts := auditFlags()
+	if err := flags.Parse(args); err != nil {
+		return exitError
+	}
+	if flags.NArg() > 0 {
+		return fail(fmt.Errorf("unexpected argument %q", flags.Arg(0)))
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	p, err := probe.Start()
+	if err != nil {
+		return fail(err)
+	}
+	defer p.Close()
+	resolver := cgroup.NewResolver("/sys/fs/cgroup")
+	rep := report.New(resolver, opts.container)
+	if _, err := selftest.Run(p, rep.Add); err != nil {
+		return fail(err)
+	}
+	fmt.Fprintln(os.Stderr, "Self-test passed. Auditing; start the containers now.")
+
+	if opts.duration > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, opts.duration)
+		defer cancel()
+	}
+	if err := collect(ctx, p, rep); err != nil {
+		return fail(err)
+	}
+	lossErr := lossError(p)
+	rep.Complete = lossErr == nil
+	rep.Count(p.Count)
+	if err := write(rep, opts.json, os.Stdout); err != nil {
+		return fail(err)
+	}
+	if !resolver.HasContainer(opts.container) {
+		warnNoContainer(opts.container)
+	}
+	if lossErr != nil {
+		return fail(lossErr)
+	}
+	if rep.HasViolations() {
+		return exitViolations
+	}
+	return exitClean
+}
+
+func warnNoContainer(filter string) {
+	what := "no container was found"
+	if filter != "" {
+		what = fmt.Sprintf("no container whose ID contains %q was found", filter)
+	}
+	fmt.Fprintf(os.Stderr, "rofs-audit: warning: %s when the audit started or ended; it may have audited nothing\n", what)
+}
+
+// collect adds events to rep until ctx ends, then stops recording and reads
+// whatever is still buffered.
+func collect(ctx context.Context, p *probe.Probe, rep *report.Report) error {
+	stopErr := make(chan error, 1)
+	go func() {
+		<-ctx.Done()
+		stopErr <- errors.Join(p.Detach(), p.Flush())
+	}()
+	if err := p.Drain(rep.Add); err != nil {
+		return err
+	}
+	return <-stopErr
+}
+
+func write(rep *report.Report, asJSON bool, w io.Writer) error {
+	if asJSON {
+		return rep.WriteJSON(w)
+	}
+	return rep.WriteText(w)
+}
