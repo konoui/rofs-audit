@@ -39,8 +39,6 @@ If the kernel lacks a required feature, rofs-audit exits with an error.
 It is tested with Docker (runc) on Ubuntu 24.04, on x86-64 and arm64. Other
 container runtimes are untested.
 
-AWS Fargate does not allow eBPF. Audit the same image on another host instead.
-
 ## Build
 
 Go 1.25 or later is required. The compiled eBPF programs are in the repository,
