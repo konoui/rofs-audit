@@ -89,17 +89,23 @@ Prints the version.
 
 ### Running in a container
 
-`run` needs `CAP_BPF` and `CAP_PERFMON`, and a writable root filesystem for its
-self-test. The host's `/boot` is only needed if `/proc/config.gz` does not exist.
+After building, use [compose.yaml](compose.yaml):
 
 ```sh
-docker run --rm -it --cap-add BPF --cap-add PERFMON --cgroupns=host \
-  -v "$PWD/rofs-audit:/rofs-audit:ro" -v /boot:/boot:ro \
-  alpine /rofs-audit run
+docker compose run --rm rofs-audit
+docker compose run --rm rofs-audit run --duration 1h
+docker compose run --rm check
 ```
 
-`check` mounts filesystems. Replace the two capabilities with
-`--cap-add SYS_ADMIN --security-opt apparmor=unconfined`.
+If the host has no `/proc/config.gz`, add `-v /boot:/boot:ro` after `--rm`.
+
+`run` needs `CAP_BPF` and `CAP_PERFMON`, and a writable root filesystem for its
+self-test. `check` mounts filesystems, so it needs `CAP_SYS_ADMIN` and no AppArmor
+profile.
+
+seccomp is turned off for rofs-audit only, because the self-test uses io_uring. With
+Docker's default profile the audit works too, but the self-test skips io_uring and
+says so. Leave the settings of the audited containers as they are in production.
 
 ### Reading the report
 

@@ -1,0 +1,27 @@
+# docker compose run --rm rofs-audit
+# docker compose run --rm check
+
+x-common: &common
+  image: alpine
+  entrypoint: ["/rofs-audit"]
+  # The self-test uses io_uring, which Docker's default seccomp profile forbids.
+  security_opt: ["seccomp=unconfined"]
+  cgroup: host
+  network_mode: none
+  volumes:
+    - ./rofs-audit:/rofs-audit:ro
+    # Needed if the host has no /proc/config.gz:
+    # - /boot:/boot:ro
+
+services:
+  rofs-audit:
+    <<: *common
+    command: ["run"]
+    cap_add: [BPF, PERFMON]
+
+  check: # mounts filesystems, so it needs more privileges
+    <<: *common
+    command: ["check"]
+    profiles: [check]
+    cap_add: [SYS_ADMIN]
+    security_opt: ["seccomp=unconfined", "apparmor=unconfined"]

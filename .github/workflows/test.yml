@@ -34,18 +34,21 @@ jobs:
         run: sudo ./rofs-audit check
       - name: Self-test in a container
         if: ${{ !cancelled() }}
-        run: |
-          docker run --rm --cap-add SYS_ADMIN --security-opt apparmor=unconfined --cgroupns=host \
-            -v "$PWD/rofs-audit:/rofs-audit:ro" -v /boot:/boot:ro \
-            alpine /rofs-audit check
-      - name: Self-test without mounting, with io_uring
+        run: docker compose run --rm -T -v /boot:/boot:ro check
+      - name: Self-test without mounting
         if: ${{ !cancelled() }}
         run: |
-          docker run --rm --cap-add BPF --cap-add PERFMON --security-opt seccomp=unconfined \
+          docker compose run --rm -T -v /boot:/boot:ro rofs-audit run --duration 1s 2>&1 | tee selftest.txt
+          grep -q 'Self-test passed' selftest.txt
+          if grep uring_ selftest.txt; then exit 1; fi
+      - name: Self-test with the default seccomp profile
+        if: ${{ !cancelled() }}
+        run: |
+          docker run --rm --cap-add BPF --cap-add PERFMON --cgroupns=host \
             -v "$PWD/rofs-audit:/rofs-audit:ro" -v /boot:/boot:ro \
             alpine /rofs-audit run --duration 1s 2>&1 | tee selftest.txt
           grep -q 'Self-test passed' selftest.txt
-          ! grep -q uring_ selftest.txt
+          grep -q 'not tested: .*uring_open' selftest.txt
       - name: Audit containers
         if: ${{ !cancelled() }}
         run: .github/audit-containers.sh sudo ./rofs-audit
@@ -53,6 +56,4 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           .github/audit-containers.sh \
-            docker run --rm --cap-add BPF --cap-add PERFMON --cgroupns=host \
-            -v "$PWD/rofs-audit:/rofs-audit:ro" -v /boot:/boot:ro \
-            alpine /rofs-audit
+            docker compose run --rm -T -v /boot:/boot:ro rofs-audit
