@@ -153,8 +153,9 @@ func audit(args []string) int {
 		return fail(err)
 	}
 	defer p.Close()
-	resolver := cgroup.NewResolver("/sys/fs/cgroup")
-	rep := report.New(resolver, opts.container)
+	const cgroups = "/sys/fs/cgroup"
+	found := cgroup.HasContainer(cgroups, opts.container)
+	rep := report.New(opts.container)
 	results, err := selftest.Run(p, false, rep.Add)
 	if err != nil {
 		return fail(err)
@@ -184,7 +185,7 @@ func audit(args []string) int {
 	if err := write(rep, opts.json, os.Stdout); err != nil {
 		return fail(err)
 	}
-	if !resolver.HasContainer(opts.container) {
+	if !found && !rep.SawContainer() && !cgroup.HasContainer(cgroups, opts.container) {
 		warnNoContainer(opts.container)
 	}
 	if lossErr != nil {
@@ -201,7 +202,7 @@ func warnNoContainer(filter string) {
 	if filter != "" {
 		what = fmt.Sprintf("no container whose ID contains %q was found", filter)
 	}
-	fmt.Fprintf(os.Stderr, "rofs-audit: warning: %s when the audit started or ended; it may have audited nothing\n", what)
+	fmt.Fprintf(os.Stderr, "rofs-audit: warning: %s; the audit may have covered nothing\n", what)
 }
 
 // collect adds events to rep until ctx ends, then stops recording and reads

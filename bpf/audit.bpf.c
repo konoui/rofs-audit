@@ -24,6 +24,8 @@
 #define MAX_COMPONENTS 16
 #define NAME_LEN 64
 #define PATH_LEN 256
+#define MAX_CGROUPS 8
+#define CGROUP_NAME_LEN 128 // a container ID has 64 characters, plus prefix and suffix
 #define MAX_SYSCALLS 512
 
 // Only the fields that are used; CO-RE relocates them for the running kernel.
@@ -39,7 +41,12 @@ struct fdtable { unsigned int max_fds; struct file **fd; };
 struct files_struct { struct fdtable *fdt; };
 struct fs_struct { struct path root; struct path pwd; };
 struct mm_struct { struct file *exe_file; };
+struct cgroup_subsys_state { struct cgroup *cgroup; struct cgroup_subsys_state *parent; };
+struct kernfs_node { const char *name; };
+struct cgroup { struct cgroup_subsys_state self; struct kernfs_node *kn; };
+struct css_set { struct cgroup *dfl_cgrp; };
 struct task_struct {
+	struct css_set *cgroups;
 	struct fs_struct *fs;
 	struct files_struct *files;
 	struct mm_struct *mm;
@@ -75,6 +82,9 @@ struct event {
 	char exe[MAX_COMPONENTS][NAME_LEN];  // the running executable
 	__u32 first_tgid, first_tid;
 	__u64 id[2];
+	__u32 cgroup_names;     // used entries in cgroup_name[], deepest first, without the root
+	__u32 cgroup_truncated; // cgroup_name[] was too short for the whole path
+	char cgroup_name[MAX_CGROUPS][CGROUP_NAME_LEN];
 };
 #define EVENT_WORDS (__builtin_offsetof(struct event, first_tgid) / 8)
 
@@ -204,6 +214,31 @@ static __always_inline void describe(struct event *e, struct task_struct *task, 
 		walk(base, e->base, &e->components, &e->truncated);
 }
 
+// Read here rather than looked up by user space, which may not see the cgroups
+// of other containers, or only after they are gone.
+static __always_inline void name_cgroup(struct event *e, struct task_struct *task)
+{
+	struct cgroup *c = BPF_CORE_READ(task, cgroups, dfl_cgrp);
+
+	e->cgroup_names = 0;
+	e->cgroup_truncated = 1;
+	for (int i = 0; i < MAX_CGROUPS; i++) {
+		if (!c)
+			return;
+		struct cgroup *parent = BPF_CORE_READ(c, self.parent, cgroup);
+		if (!parent) {
+			e->cgroup_truncated = 0;
+			return;
+		}
+		if (bpf_probe_read_kernel_str(e->cgroup_name[i], CGROUP_NAME_LEN, BPF_CORE_READ(c, kn, name)) < 0)
+			return;
+		e->cgroup_names = i + 1;
+		c = parent;
+	}
+	if (c && !BPF_CORE_READ(c, self.parent))
+		e->cgroup_truncated = 0;
+}
+
 static __always_inline void count_drop(void)
 {
 	__u32 zero = 0;
@@ -257,6 +292,7 @@ static __always_inline int record(struct super_block *sb, __u32 hook, struct den
 	__u64 id = bpf_get_current_pid_tgid();
 	e->first_tgid = id >> 32;
 	e->first_tid = (__u32)id;
+	name_cgroup(e, task);
 	if (bpf_ringbuf_output(&events, e, sizeof(*e), 0))
 		count_drop();
 	return 0;

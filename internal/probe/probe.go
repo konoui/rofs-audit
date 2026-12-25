@@ -19,26 +19,35 @@ import (
 // function may have been copied into its callers and calls could be missed.
 var ErrLTO = errors.New("kernel was built with LTO: hooks could miss calls")
 
+// Sizes of the path components in rawEvent.
+const (
+	nameLen       = 64
+	cgroupNameLen = 128
+)
+
 // rawEvent mirrors struct event in bpf/audit.bpf.c. Both supported
 // architectures are little-endian, so records are copied into it as they are.
 type rawEvent struct {
-	Cgroup        uint64
-	Dev           uint32
-	Syscall       int32
-	Hook          uint8
-	ContainerRoot uint8
-	Components    uint8
-	Truncated     uint8
-	ExeComponents uint8
-	ExeTruncated  uint8
-	_             [2]byte
-	Comm          [16]byte
-	Parent        [16]byte
-	Arg           [256]byte
-	Base          [16][64]byte
-	Exe           [16][64]byte
-	Tgid, Tid     uint32
-	ID            ID
+	Cgroup          uint64
+	Dev             uint32
+	Syscall         int32
+	Hook            uint8
+	ContainerRoot   uint8
+	Components      uint8
+	Truncated       uint8
+	ExeComponents   uint8
+	ExeTruncated    uint8
+	_               [2]byte
+	Comm            [16]byte
+	Parent          [16]byte
+	Arg             [256]byte
+	Base            [16 * nameLen]byte
+	Exe             [16 * nameLen]byte
+	Tgid, Tid       uint32
+	ID              ID
+	CgroupNames     uint32
+	CgroupTruncated uint32
+	CgroupName      [8 * cgroupNameLen]byte
 }
 
 // ID identifies an operation, however often it is repeated.
@@ -49,6 +58,7 @@ type ID [2]uint64
 type Event struct {
 	ID            ID
 	Cgroup        uint64
+	CgroupPath    string // starts with "..." instead of "/" if the beginning is unknown
 	PID, TID      uint32 // of the first occurrence, as seen by the host
 	Operation     string // "open", "mkdirat", ...
 	Comm          string // thread name
@@ -205,9 +215,9 @@ func decode(b []byte) (Event, error) {
 		op = "io_uring" // a kernel thread, which is not in a system call
 	}
 	return Event{
-		ID: r.ID, Cgroup: r.Cgroup, PID: r.Tgid, TID: r.Tid,
+		ID: r.ID, Cgroup: r.Cgroup, CgroupPath: cgroupPath(&r), PID: r.Tgid, TID: r.Tid,
 		Operation: op, Comm: comm,
-		Executable: names(r.Exe[:], r.ExeComponents, r.ExeTruncated), Parent: unix.ByteSliceToString(r.Parent[:]),
+		Executable: names(r.Exe[:], nameLen, int(r.ExeComponents), r.ExeTruncated == 1), Parent: unix.ByteSliceToString(r.Parent[:]),
 		Path: joinPath(&r), ContainerRoot: r.ContainerRoot == 1,
 	}, nil
 }
@@ -217,21 +227,29 @@ func joinPath(r *rawEvent) string {
 	if strings.HasPrefix(arg, "/") {
 		return arg
 	}
-	path := names(r.Base[:], r.Components, r.Truncated)
+	path := names(r.Base[:], nameLen, int(r.Components), r.Truncated == 1)
 	if arg != "" {
 		path += "/" + arg
 	}
 	return path
 }
 
-// names joins path components that are stored deepest first.
-func names(components [][64]byte, used, truncated uint8) string {
+func cgroupPath(r *rawEvent) string {
+	path := names(r.CgroupName[:], cgroupNameLen, int(r.CgroupNames), r.CgroupTruncated == 1)
+	if path == "" {
+		return "/"
+	}
+	return path
+}
+
+// names joins path components of the given size that are stored deepest first.
+func names(components []byte, size, used int, truncated bool) string {
 	var b strings.Builder
-	if truncated == 1 {
+	if truncated {
 		b.WriteString("...")
 	}
-	for i := min(int(used), len(components)) - 1; i >= 0; i-- {
-		b.WriteString("/" + unix.ByteSliceToString(components[i][:]))
+	for i := min(used, len(components)/size) - 1; i >= 0; i-- {
+		b.WriteString("/" + unix.ByteSliceToString(components[i*size:(i+1)*size]))
 	}
 	return b.String()
 }

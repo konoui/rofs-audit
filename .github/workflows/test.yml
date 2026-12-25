@@ -44,7 +44,7 @@ jobs:
       - name: Self-test with the default seccomp profile
         if: ${{ !cancelled() }}
         run: |
-          docker run --rm --cap-add BPF --cap-add PERFMON --cgroupns=host \
+          docker run --rm --cap-add BPF --cap-add PERFMON \
             -v "$PWD/rofs-audit:/rofs-audit:ro" -v /boot:/boot:ro \
             alpine /rofs-audit run --duration 1s 2>&1 | tee selftest.txt
           grep -q 'Self-test passed' selftest.txt

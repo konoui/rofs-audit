@@ -6,7 +6,6 @@ x-common: &common
   entrypoint: ["/rofs-audit"]
   # The self-test uses io_uring, which Docker's default seccomp profile forbids.
   security_opt: ["seccomp=unconfined"]
-  cgroup: host
   network_mode: none
   volumes:
     - ./rofs-audit:/rofs-audit:ro

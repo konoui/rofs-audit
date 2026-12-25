@@ -78,6 +78,10 @@ the process is not the overlayfs that it writes to:
 - A process whose cgroup is known and is not a container's, such as `dockerd`
   creating `/etc/hosts`. If the cgroup cannot be determined, the event is reported.
 
+The eBPF program reads the names of the cgroup and its parents when the operation
+happens. rofs-audit therefore needs no access to the host's cgroups or processes, and
+containers that exit at once are identified, too.
+
 ### 4. No event is lost
 
 A repeated operation is sent to user space only once. Operations that other

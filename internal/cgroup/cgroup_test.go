@@ -24,18 +24,16 @@ func TestContainerID(t *testing.T) {
 
 func TestHasContainer(t *testing.T) {
 	root := t.TempDir()
-	r := NewResolver(root)
-	if r.HasContainer("") {
+	if HasContainer(root, "") {
 		t.Error("found a container in an empty hierarchy")
 	}
-	// Started after the first scan.
 	if err := os.Mkdir(filepath.Join(root, "docker-"+strings.Repeat("0a", 32)+".scope"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if !r.HasContainer("") || !r.HasContainer("0a0a") {
+	if !HasContainer(root, "") || !HasContainer(root, "0a0a") {
 		t.Error("a running container was not found")
 	}
-	if r.HasContainer("ffff") {
+	if HasContainer(root, "ffff") {
 		t.Error("found a container that does not exist")
 	}
 }

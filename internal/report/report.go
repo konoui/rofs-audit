@@ -15,9 +15,6 @@ import (
 	"github.com/konoui/rofs-audit/internal/probe"
 )
 
-// Resolver names the cgroup of an event.
-type Resolver interface{ Path(id uint64) string }
-
 // Entry is one kind of operation on one path.
 type Entry struct {
 	Container  string `json:"container"` // container ID, or the cgroup if there is none
@@ -49,23 +46,24 @@ type container struct {
 // that no event was lost.
 type Report struct {
 	Complete   bool
-	resolver   Resolver
 	filter     string
-	containers map[uint64]container // by cgroup ID
+	containers map[string]bool // IDs of all containers seen, whether reported or not
 	groups     map[key]*group
 	ignored    int // operations by the runtime and other host processes
 }
 
 // New returns an empty report. With filter, containers whose ID does not
 // contain it are left out.
-func New(r Resolver, filter string) *Report {
-	return &Report{resolver: r, filter: filter, containers: map[uint64]container{}, groups: map[key]*group{}}
+func New(filter string) *Report {
+	return &Report{filter: filter, containers: map[string]bool{}, groups: map[key]*group{}}
 }
 
 // Add records one event.
 func (r *Report) Add(e probe.Event) {
-	// Before anything else: a short-lived container may soon be gone.
-	c := r.container(e.Cgroup)
+	c := containerOf(e)
+	if c.id != "" {
+		r.containers[c.id] = true
+	}
 	if isRuntimeSetup(e) || c.host && !e.ContainerRoot {
 		r.ignored++
 		return
@@ -87,16 +85,24 @@ func (r *Report) Add(e probe.Event) {
 	}
 }
 
-func (r *Report) container(cgroupID uint64) container {
-	c, ok := r.containers[cgroupID]
-	if !ok {
-		path := r.resolver.Path(cgroupID)
-		c.id = cgroup.ContainerID(path)
-		c.host = path != "" && c.id == ""
-		c.name = cmp.Or(c.id, path, fmt.Sprintf("cgroup %d", cgroupID))
-		r.containers[cgroupID] = c
+func containerOf(e probe.Event) container {
+	id := cgroup.ContainerID(e.CgroupPath)
+	return container{
+		id:   id,
+		name: cmp.Or(id, e.CgroupPath, fmt.Sprintf("cgroup %d", e.Cgroup)),
+		host: id == "" && strings.HasPrefix(e.CgroupPath, "/"),
 	}
-	return c
+}
+
+// SawContainer reports whether anything was recorded in a container whose ID
+// matches the filter. This includes runc starting it.
+func (r *Report) SawContainer() bool {
+	for id := range r.containers {
+		if strings.Contains(id, r.filter) {
+			return true
+		}
+	}
+	return false
 }
 
 // Count fills in how often each operation happened. The hooks overlap for

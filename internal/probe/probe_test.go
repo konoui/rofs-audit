@@ -17,6 +17,7 @@ func TestRawEventMatchesObjects(t *testing.T) {
 		"exe_components": "ExeComponents", "exe_truncated": "ExeTruncated", "pad": "_",
 		"comm": "Comm", "parent": "Parent", "arg": "Arg", "base": "Base", "exe": "Exe",
 		"first_tgid": "Tgid", "first_tid": "Tid", "id": "ID",
+		"cgroup_names": "CgroupNames", "cgroup_truncated": "CgroupTruncated", "cgroup_name": "CgroupName",
 	}
 	raw := reflect.TypeFor[rawEvent]()
 	for _, name := range []string{"audit_amd64.o", "audit_arm64.o"} {

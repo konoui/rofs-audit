@@ -31,7 +31,7 @@ VIOLATIONS: the operations above need a writable volume or a change before the r
 - A kernel built without LTO, and a readable kernel configuration
   (`/proc/config.gz` or `/boot/config-*`) to confirm it
 - Containers with an overlayfs root filesystem
-- cgroup v2, to show container IDs
+- cgroup v2, to tell containers from the container runtime
 - Root privileges
 
 If the kernel lacks a required feature, rofs-audit exits with an error.
@@ -105,8 +105,8 @@ to a file, `COUNT` is the number of times it was opened, not the number of write
 The report contains file paths and process names, but no file contents or
 command-line arguments.
 
-If no matching container is found when the audit starts or ends, a warning is
-printed to standard error. The exit code does not change.
+If no matching container is found, a warning is printed to standard error. The exit
+code does not change.
 
 ### Exit codes
 
