@@ -43,9 +43,13 @@ struct fs_struct { struct path root; struct path pwd; };
 struct mm_struct { struct file *exe_file; };
 struct cgroup_subsys_state { struct cgroup *cgroup; struct cgroup_subsys_state *parent; };
 struct kernfs_node { const char *name; };
-struct cgroup { struct cgroup_subsys_state self; struct kernfs_node *kn; };
+struct cgroup { struct cgroup_subsys_state self; int level; struct kernfs_node *kn; };
 struct css_set { struct cgroup *dfl_cgrp; };
+struct new_utsname { char nodename[65]; };
+struct uts_namespace { struct new_utsname name; };
+struct nsproxy { struct uts_namespace *uts_ns; };
 struct task_struct {
+	struct nsproxy *nsproxy;
 	struct css_set *cgroups;
 	struct fs_struct *fs;
 	struct files_struct *files;
@@ -85,6 +89,7 @@ struct event {
 	__u32 cgroup_names;     // used entries in cgroup_name[], deepest first, without the root
 	__u32 cgroup_truncated; // cgroup_name[] was too short for the whole path
 	char cgroup_name[MAX_CGROUPS][CGROUP_NAME_LEN];
+	char hostname[72];
 };
 #define EVENT_WORDS (__builtin_offsetof(struct event, first_tgid) / 8)
 
@@ -127,6 +132,23 @@ struct {
 	__type(key, __u32);
 	__type(value, struct syscall_args);
 } syscalls SEC(".maps");
+
+// If id is not 0, only tasks below this cgroup are audited.
+struct scope { __u64 id; __u32 level; };
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct scope);
+} scope SEC(".maps");
+
+// Filled by own_cgroup.
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct event);
+} own SEC(".maps");
 
 // Strong reference: loading fails if the kernel configuration is not readable.
 extern _Bool CONFIG_LTO_NONE __kconfig;
@@ -239,6 +261,41 @@ static __always_inline void name_cgroup(struct event *e, struct task_struct *tas
 		e->cgroup_truncated = 0;
 }
 
+// The next two are run from user space before the audit starts.
+
+// Stores the names of the caller's cgroup in own, and returns its level.
+SEC("syscall")
+int own_cgroup(void *ctx)
+{
+	__u32 zero = 0;
+	struct task_struct *task = bpf_get_current_task_btf();
+	struct event *e = bpf_map_lookup_elem(&own, &zero);
+	if (!e)
+		return -1;
+	name_cgroup(e, task);
+	return BPF_CORE_READ(task, cgroups, dfl_cgrp, level);
+}
+
+struct level { __u32 level; };
+
+// Limits the audit to the caller's ancestor at the given level.
+SEC("syscall")
+int set_scope(struct level *ctx)
+{
+	__u32 zero = 0;
+	struct scope s = {.level = ctx->level, .id = bpf_get_current_ancestor_cgroup_id(ctx->level)};
+	if (!s.id)
+		return -1;
+	return bpf_map_update_elem(&scope, &zero, &s, BPF_ANY);
+}
+
+static __always_inline int out_of_scope(void)
+{
+	__u32 zero = 0;
+	struct scope *s = bpf_map_lookup_elem(&scope, &zero);
+	return s && s->id && bpf_get_current_ancestor_cgroup_id(s->level) != s->id;
+}
+
 static __always_inline void count_drop(void)
 {
 	__u32 zero = 0;
@@ -249,6 +306,8 @@ static __always_inline void count_drop(void)
 
 static __always_inline int record(struct super_block *sb, __u32 hook, struct dentry *file)
 {
+	if (out_of_scope())
+		return 0;
 	struct event *e = bpf_map_lookup_elem(&scratch, &hook);
 	if (!e) {
 		count_drop();
@@ -293,6 +352,8 @@ static __always_inline int record(struct super_block *sb, __u32 hook, struct den
 	e->first_tgid = id >> 32;
 	e->first_tid = (__u32)id;
 	name_cgroup(e, task);
+	e->hostname[0] = 0;
+	BPF_CORE_READ_STR_INTO(&e->hostname, task, nsproxy, uts_ns, name.nodename);
 	if (bpf_ringbuf_output(&events, e, sizeof(*e), 0))
 		count_drop();
 	return 0;

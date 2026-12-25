@@ -2,6 +2,7 @@ package probe
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/cilium/ebpf"
@@ -17,7 +18,7 @@ func TestRawEventMatchesObjects(t *testing.T) {
 		"exe_components": "ExeComponents", "exe_truncated": "ExeTruncated", "pad": "_",
 		"comm": "Comm", "parent": "Parent", "arg": "Arg", "base": "Base", "exe": "Exe",
 		"first_tgid": "Tgid", "first_tid": "Tid", "id": "ID",
-		"cgroup_names": "CgroupNames", "cgroup_truncated": "CgroupTruncated", "cgroup_name": "CgroupName",
+		"cgroup_names": "CgroupNames", "cgroup_truncated": "CgroupTruncated", "cgroup_name": "CgroupName", "hostname": "Hostname",
 	}
 	raw := reflect.TypeFor[rawEvent]()
 	for _, name := range []string{"audit_amd64.o", "audit_arm64.o"} {
@@ -45,6 +46,29 @@ func TestRawEventMatchesObjects(t *testing.T) {
 			if uintptr(m.Offset.Bytes()) != f.Offset || uintptr(size) != f.Type.Size() {
 				t.Errorf("%s: %s does not match rawEvent.%s", name, m.Name, f.Name)
 			}
+		}
+	}
+}
+
+func TestPodLevel(t *testing.T) {
+	id := strings.Repeat("0a", 32)
+	for _, c := range []struct {
+		path  string
+		level int
+		want  int
+		ok    bool
+	}{
+		{"/kubepods.slice/kubepods-pod1.slice/cri-containerd-" + id + ".scope", 3, 2, true},
+		{"/kubepods.slice/kubepods-pod1.slice/cri-containerd-" + id + ".scope/init/x", 5, 2, true},
+		{"/ecs/task/" + id, 3, 2, true},
+		{"/docker/" + id + "/kubelet/pod1/" + id, 5, 4, true}, // kind
+		{".../pod1/" + id, 9, 8, true},
+		{"/" + id, 1, 0, false}, // the parent is the whole host
+		{"/user.slice/session-1.scope", 2, 0, false},
+		{"/", 0, 0, false},
+	} {
+		if got, ok := podLevel(c.path, c.level); ok != c.ok || ok && got != c.want {
+			t.Errorf("podLevel(%q, %d) = %d, %t", c.path, c.level, got, ok)
 		}
 	}
 }

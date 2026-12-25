@@ -17,10 +17,10 @@ The setting is called `readOnlyRootFilesystem` in Kubernetes,
 $ sudo ./rofs-audit run
 Self-test passed. Auditing; start the containers now.
 ^C
-CONTAINER     PID  PROCESS   EXECUTABLE    PARENT    OPERATION  PATH           COUNT
-0123456789ab  131  busybox   /bin/busybox  start.sh  chmod      /etc/app.conf  1
-0123456789ab  129  start.sh  /bin/busybox  sh        openat     /etc/app.conf  1
-0123456789ab  130  busybox   /bin/busybox  start.sh  mkdir      /tmp/cache     1
+CONTAINER     HOSTNAME  PID  PROCESS   EXECUTABLE    PARENT    OPERATION  PATH           COUNT
+0123456789ab  web-1     131  busybox   /bin/busybox  start.sh  chmod      /etc/app.conf  1
+0123456789ab  web-1     129  start.sh  /bin/busybox  sh        openat     /etc/app.conf  1
+0123456789ab  web-1     130  busybox   /bin/busybox  start.sh  mkdir      /tmp/cache     1
 
 VIOLATIONS: the operations above need a writable volume or a change before the root filesystem is made read-only.
 ```
@@ -69,7 +69,8 @@ Start it before the containers.
 | Option | Description |
 |---|---|
 | `--duration <time>` | Stop after this long, for example `30m` or `1h`. Default: until interrupted |
-| `--container <text>` | Only report containers whose ID contains this text. Operations that cannot be assigned to a container are still reported |
+| `--container <text>` | Only report containers whose ID or hostname contains this text. Operations that cannot be assigned to a container are still reported |
+| `--sidecar` | Only audit the Kubernetes pod or ECS task that rofs-audit runs in |
 | `--json` | Print the report as JSON |
 
 ```sh
@@ -96,10 +97,17 @@ If the host has no `/proc/config.gz`, add `-v /boot:/boot:ro` after `--rm`.
 `CAP_SYS_ADMIN` because it mounts filesystems. seccomp is turned off for rofs-audit
 so that the self-test can use io_uring; the audited containers need no changes.
 
+One rofs-audit per host audits all of its containers. To audit a single pod or ECS
+task, run it there as a sidecar with `--sidecar`. In both cases it has to start
+first: `rofs-audit ready` exits with 0 once the audit is running, for use in a
+startup probe or health check. Access to the host's PID or cgroup namespace is not
+needed.
+
 ### Reading the report
 
 Repeated operations are combined into one line. `PID` is the host PID of the first
-process that performed the operation, and `PROCESS` is its thread name. For writes
+process that performed the operation, and `PROCESS` is its thread name. In
+Kubernetes, `HOSTNAME` is usually the name of the pod. For writes
 to a file, `COUNT` is the number of times it was opened, not the number of writes.
 
 The report contains file paths and process names, but no file contents or

@@ -82,6 +82,10 @@ The eBPF program reads the names of the cgroup and its parents when the operatio
 happens. rofs-audit therefore needs no access to the host's cgroups or processes, and
 containers that exit at once are identified, too.
 
+With `--sidecar`, the program returns early for tasks outside of the parent of
+rofs-audit's own container cgroup, which is the pod or ECS task. rofs-audit exits
+with an error if it is not in such a cgroup.
+
 ### 4. No event is lost
 
 A repeated operation is sent to user space only once. Operations that other

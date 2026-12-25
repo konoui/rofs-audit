@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -32,6 +33,7 @@ const (
 const usage = `Usage:
   rofs-audit check                  verify that this kernel can be audited reliably
   rofs-audit run [flags]            check, then audit until interrupted
+  rofs-audit ready                  exit with 0 if "run" is auditing in this container
   rofs-audit version
 
 Flags for run:
@@ -53,6 +55,8 @@ func run(args []string) int {
 		return check()
 	case "run":
 		return audit(args[1:])
+	case "ready":
+		return ready()
 	case "version":
 		fmt.Println(version)
 		return exitClean
@@ -72,7 +76,7 @@ func fail(err error) int {
 }
 
 func check() int {
-	p, err := probe.Start()
+	p, err := probe.Start(false)
 	if err != nil {
 		return fail(err)
 	}
@@ -125,6 +129,7 @@ func lossError(p *probe.Probe) error {
 type auditOptions struct {
 	duration  time.Duration
 	container string
+	sidecar   bool
 	json      bool
 }
 
@@ -132,7 +137,8 @@ func auditFlags() (*flag.FlagSet, *auditOptions) {
 	o := &auditOptions{}
 	f := flag.NewFlagSet("run", flag.ContinueOnError)
 	f.DurationVar(&o.duration, "duration", 0, "stop after this long (default: until interrupted)")
-	f.StringVar(&o.container, "container", "", "only report containers whose ID contains this text")
+	f.StringVar(&o.container, "container", "", "only report containers whose ID or hostname contains this text")
+	f.BoolVar(&o.sidecar, "sidecar", false, "only audit the Kubernetes pod or ECS task that rofs-audit runs in")
 	f.BoolVar(&o.json, "json", false, "print the report as JSON")
 	return f, o
 }
@@ -148,7 +154,7 @@ func audit(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	p, err := probe.Start()
+	p, err := probe.Start(opts.sidecar)
 	if err != nil {
 		return fail(err)
 	}
@@ -168,6 +174,9 @@ func audit(args []string) int {
 	}
 	if len(skipped) > 0 {
 		fmt.Fprintln(os.Stderr, "Not available to the self-test, so not tested:", strings.Join(skipped, ", "))
+	}
+	if err := os.WriteFile("/proc/self/comm", []byte(readyName), 0); err != nil {
+		return fail(err)
 	}
 	fmt.Fprintln(os.Stderr, "Self-test passed. Auditing; start the containers now.")
 
@@ -197,10 +206,25 @@ func audit(args []string) int {
 	return exitClean
 }
 
+// readyName is the process name while auditing. Unlike a file, it cannot show up
+// in the audit.
+const readyName = "rofs-audit:on"
+
+// ready lets a container platform start the application after the audit.
+func ready() int {
+	names, _ := filepath.Glob("/proc/[0-9]*/comm")
+	for _, name := range names {
+		if comm, err := os.ReadFile(name); err == nil && strings.TrimSpace(string(comm)) == readyName {
+			return exitClean
+		}
+	}
+	return fail(errors.New("not auditing yet"))
+}
+
 func warnNoContainer(filter string) {
 	what := "no container was found"
 	if filter != "" {
-		what = fmt.Sprintf("no container whose ID contains %q was found", filter)
+		what = fmt.Sprintf("no container whose ID or hostname contains %q was found", filter)
 	}
 	fmt.Fprintf(os.Stderr, "rofs-audit: warning: %s; the audit may have covered nothing\n", what)
 }

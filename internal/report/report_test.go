@@ -18,7 +18,7 @@ var (
 func TestFilterKeepsUnresolvedContainers(t *testing.T) {
 	r := New("aaaa")
 	for id, path := range []string{pathA, pathB, "", ".../deep"} {
-		r.Add(probe.Event{Cgroup: uint64(id), CgroupPath: path, Operation: "mkdir", Path: "/x"})
+		r.Add(probe.Event{Cgroup: uint64(id), CgroupPath: path, Hostname: "h", Operation: "mkdir", Path: "/x"})
 	}
 	got := r.Entries()
 	if len(got) != 3 || got[0].Container != ".../deep" || got[1].Container != idA || got[2].Container != "cgroup 2" {
@@ -104,9 +104,19 @@ func TestSawContainerThatOnlyStarted(t *testing.T) {
 			t.Errorf("%q: found a container without any event", filter)
 		}
 		r.Add(probe.Event{CgroupPath: "/system.slice/docker.service"})
-		r.Add(probe.Event{CgroupPath: pathA, Comm: "runc:[2:INIT]"})
+		r.Add(probe.Event{CgroupPath: pathA, Hostname: "h", Comm: "runc:[2:INIT]"})
 		if r.SawContainer() != want {
 			t.Errorf("%q: got %t", filter, !want)
 		}
+	}
+}
+
+func TestFilterMatchesHostname(t *testing.T) {
+	r := New("web-")
+	r.Add(probe.Event{CgroupPath: pathA, Hostname: "web-1", Path: "/x"})
+	r.Add(probe.Event{CgroupPath: pathB, Hostname: "db-1", Path: "/x"})
+	r.Add(probe.Event{CgroupPath: pathB, Path: "/unknown-hostname"})
+	if got := r.Entries(); len(got) != 2 || got[0].Hostname != "web-1" || got[1].Path != "/unknown-hostname" {
+		t.Fatalf("unexpected entries: %+v", got)
 	}
 }

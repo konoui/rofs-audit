@@ -18,6 +18,7 @@ import (
 // Entry is one kind of operation on one path.
 type Entry struct {
 	Container  string `json:"container"` // container ID, or the cgroup if there is none
+	Hostname   string `json:"hostname"`  // of the container; in Kubernetes usually the pod name
 	PID        uint32 `json:"first_pid"` // host PID of the first process that did this
 	Process    string `json:"process"`   // thread name
 	Executable string `json:"executable"`
@@ -27,7 +28,7 @@ type Entry struct {
 	Count      uint64 `json:"count"`
 }
 
-type key struct{ container, process, executable, parent, operation, path string }
+type key struct{ container, hostname, process, executable, parent, operation, path string }
 
 type group struct {
 	pid   uint32
@@ -45,34 +46,35 @@ type container struct {
 // Report collects events. Complete must be set by the caller once it knows
 // that no event was lost.
 type Report struct {
-	Complete   bool
-	filter     string
-	containers map[string]bool // IDs of all containers seen, whether reported or not
-	groups     map[key]*group
-	ignored    int // operations by the runtime and other host processes
+	Complete bool
+	filter   string
+	saw      bool // something happened in a container that matches filter
+	groups   map[key]*group
+	ignored  int // operations by the runtime and other host processes
 }
 
-// New returns an empty report. With filter, containers whose ID does not
-// contain it are left out.
+// New returns an empty report. With filter, containers are left out if neither
+// their ID nor their hostname contains it.
 func New(filter string) *Report {
-	return &Report{filter: filter, containers: map[string]bool{}, groups: map[key]*group{}}
+	return &Report{filter: filter, groups: map[key]*group{}}
 }
 
 // Add records one event.
 func (r *Report) Add(e probe.Event) {
 	c := containerOf(e)
-	if c.id != "" {
-		r.containers[c.id] = true
+	matches := strings.Contains(c.id, r.filter) || strings.Contains(e.Hostname, r.filter)
+	if c.id != "" && matches {
+		r.saw = true
 	}
 	if isRuntimeSetup(e) || c.host && !e.ContainerRoot {
 		r.ignored++
 		return
 	}
 	// An event is only dropped if it certainly belongs to another container.
-	if r.filter != "" && c.id != "" && !strings.Contains(c.id, r.filter) {
+	if c.id != "" && e.Hostname != "" && !matches {
 		return
 	}
-	k := key{c.name, e.Comm, e.Executable, e.Parent, e.Operation, e.Path}
+	k := key{c.name, e.Hostname, e.Comm, e.Executable, e.Parent, e.Operation, e.Path}
 	g := r.groups[k]
 	if g == nil {
 		g = &group{pid: e.PID}
@@ -94,16 +96,9 @@ func containerOf(e probe.Event) container {
 	}
 }
 
-// SawContainer reports whether anything was recorded in a container whose ID
+// SawContainer reports whether anything was recorded in a container that
 // matches the filter. This includes runc starting it.
-func (r *Report) SawContainer() bool {
-	for id := range r.containers {
-		if strings.Contains(id, r.filter) {
-			return true
-		}
-	}
-	return false
-}
+func (r *Report) SawContainer() bool { return r.saw }
 
 // Count fills in how often each operation happened. The hooks overlap for
 // some operations, so this is the highest count of one hook, not the sum.
@@ -130,11 +125,11 @@ func (r *Report) HasViolations() bool { return len(r.groups) > 0 }
 func (r *Report) Entries() []Entry {
 	out := make([]Entry, 0, len(r.groups))
 	for k, g := range r.groups {
-		out = append(out, Entry{k.container, g.pid, k.process, k.executable, k.parent, k.operation, k.path, g.count})
+		out = append(out, Entry{k.container, k.hostname, g.pid, k.process, k.executable, k.parent, k.operation, k.path, g.count})
 	}
 	slices.SortFunc(out, func(a, b Entry) int {
 		return cmp.Or(
-			strings.Compare(a.Container, b.Container), strings.Compare(a.Path, b.Path),
+			strings.Compare(a.Container, b.Container), strings.Compare(a.Hostname, b.Hostname), strings.Compare(a.Path, b.Path),
 			strings.Compare(a.Operation, b.Operation), strings.Compare(a.Process, b.Process),
 			strings.Compare(a.Executable, b.Executable), strings.Compare(a.Parent, b.Parent))
 	})
@@ -169,10 +164,10 @@ func (r *Report) WriteJSON(w io.Writer) error {
 func (r *Report) WriteText(w io.Writer) error {
 	if entries := r.Entries(); len(entries) > 0 {
 		t := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(t, "CONTAINER\tPID\tPROCESS\tEXECUTABLE\tPARENT\tOPERATION\tPATH\tCOUNT")
+		fmt.Fprintln(t, "CONTAINER\tHOSTNAME\tPID\tPROCESS\tEXECUTABLE\tPARENT\tOPERATION\tPATH\tCOUNT")
 		for _, e := range entries {
-			fmt.Fprintf(t, "%s\t%d\t%s\t%s\t%s\t%s\t%s\t%d\n",
-				printable(short(e.Container)), e.PID, printable(e.Process), printable(cmp.Or(e.Executable, "(unknown)")),
+			fmt.Fprintf(t, "%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\t%d\n",
+				printable(short(e.Container)), printable(cmp.Or(e.Hostname, "(unknown)")), e.PID, printable(e.Process), printable(cmp.Or(e.Executable, "(unknown)")),
 				printable(e.Parent), e.Operation, printable(cmp.Or(e.Path, "(unknown)")), e.Count)
 		}
 		if err := t.Flush(); err != nil {

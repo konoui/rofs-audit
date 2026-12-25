@@ -13,6 +13,8 @@ import (
 	"github.com/cilium/ebpf/ringbuf"
 	"github.com/cilium/ebpf/rlimit"
 	"golang.org/x/sys/unix"
+
+	"github.com/konoui/rofs-audit/internal/cgroup"
 )
 
 // ErrLTO means the kernel was built with link-time optimization, so a hooked
@@ -48,6 +50,7 @@ type rawEvent struct {
 	CgroupNames     uint32
 	CgroupTruncated uint32
 	CgroupName      [8 * cgroupNameLen]byte
+	Hostname        [72]byte
 }
 
 // ID identifies an operation, however often it is repeated.
@@ -59,6 +62,7 @@ type Event struct {
 	ID            ID
 	Cgroup        uint64
 	CgroupPath    string // starts with "..." instead of "/" if the beginning is unknown
+	Hostname      string // of the process; in Kubernetes usually the pod name
 	PID, TID      uint32 // of the first occurrence, as seen by the host
 	Operation     string // "open", "mkdirat", ...
 	Comm          string // thread name
@@ -81,7 +85,10 @@ var programs = []string{"want_write", "want_write_file", "open_write", "access_w
 
 // Start checks the kernel, loads the programs and attaches every hook. It
 // fails if any of this is not possible: a partial audit is never started.
-func Start() (*Probe, error) {
+//
+// With sidecar, it only records operations in the pod or ECS task that the
+// calling process belongs to.
+func Start(sidecar bool) (*Probe, error) {
 	// Only needed before Linux 5.11. If it matters, loading fails below.
 	memlockErr := rlimit.RemoveMemlock()
 	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(object))
@@ -98,20 +105,25 @@ func Start() (*Probe, error) {
 			errors.Join(err, memlockErr))
 	}
 	p := &Probe{coll: coll}
-	if err := p.attach(); err != nil {
+	if err := p.attach(sidecar); err != nil {
 		p.Close()
 		return nil, err
 	}
 	return p, nil
 }
 
-func (p *Probe) attach() error {
+func (p *Probe) attach(sidecar bool) error {
 	none, err := p.coll.Programs["lto_none"].Run(&ebpf.RunOptions{})
 	if err != nil {
 		return fmt.Errorf("check the kernel configuration: %w", err)
 	}
 	if none != 1 {
 		return ErrLTO
+	}
+	if sidecar {
+		if err := p.limitToOwnPod(); err != nil {
+			return fmt.Errorf("find the pod of this container: %w", err)
+		}
 	}
 	table := p.coll.Maps["syscalls"]
 	for nr, s := range syscallTable {
@@ -130,6 +142,41 @@ func (p *Probe) attach() error {
 		p.links = append(p.links, l)
 	}
 	return nil
+}
+
+func (p *Probe) limitToOwnPod() error {
+	level, err := p.coll.Programs["own_cgroup"].Run(&ebpf.RunOptions{})
+	if err != nil {
+		return err
+	}
+	var own rawEvent
+	raw := unsafe.Slice((*byte)(unsafe.Pointer(&own)), unsafe.Sizeof(own))
+	if err := p.coll.Maps["own"].Lookup(uint32(0), raw); err != nil {
+		return err
+	}
+	path := cgroupPath(&own)
+	pod, ok := podLevel(path, int(level))
+	if !ok {
+		return fmt.Errorf("cgroup %q is not a container in a pod", path)
+	}
+	ret, err := p.coll.Programs["set_scope"].Run(&ebpf.RunOptions{Context: uint32(pod)})
+	if err == nil && ret != 0 {
+		err = fmt.Errorf("set_scope returned %d", int32(ret))
+	}
+	return err
+}
+
+// podLevel returns the level of the cgroup that holds the innermost container
+// in path and its siblings. level is the one of path itself; the root has 0.
+func podLevel(path string, level int) (int, bool) {
+	names := strings.Split(path, "/")
+	for i := len(names) - 1; i > 0; i-- {
+		if cgroup.ContainerID(names[i]) != "" {
+			pod := level - (len(names) - i)
+			return pod, pod > 0
+		}
+	}
+	return 0, false
 }
 
 // Flush makes Drain return once every event recorded so far has been read.
@@ -215,7 +262,7 @@ func decode(b []byte) (Event, error) {
 		op = "io_uring" // a kernel thread, which is not in a system call
 	}
 	return Event{
-		ID: r.ID, Cgroup: r.Cgroup, CgroupPath: cgroupPath(&r), PID: r.Tgid, TID: r.Tid,
+		ID: r.ID, Cgroup: r.Cgroup, CgroupPath: cgroupPath(&r), Hostname: unix.ByteSliceToString(r.Hostname[:]), PID: r.Tgid, TID: r.Tid,
 		Operation: op, Comm: comm,
 		Executable: names(r.Exe[:], nameLen, int(r.ExeComponents), r.ExeTruncated == 1), Parent: unix.ByteSliceToString(r.Parent[:]),
 		Path: joinPath(&r), ContainerRoot: r.ContainerRoot == 1,

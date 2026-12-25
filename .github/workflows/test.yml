@@ -57,3 +57,6 @@ jobs:
         run: |
           .github/audit-containers.sh \
             docker compose run --rm -T -v /boot:/boot:ro rofs-audit
+      - name: Audit a pod from a sidecar
+        if: ${{ !cancelled() }}
+        run: .github/audit-sidecar.sh -v /boot:/boot:ro
