@@ -1,8 +1,17 @@
 # rofs-audit
 
-rofs-audit lists the file operations in your containers that would fail with
-`EROFS` if you set `readOnlyRootFilesystem: true`. It observes them with eBPF
-while the containers run normally. Nothing is blocked or changed.
+rofs-audit lists the file operations in your containers that would fail with `EROFS`
+if their root filesystem were read-only. It observes them with eBPF while the
+containers run normally. Nothing is blocked or changed.
+
+A read-only root filesystem keeps an attacker who gets into a container from
+modifying its programs and configuration. It is hard to be sure that an application
+will still work with it, though, because some files are only written at startup, on
+errors or in rarely used features. rofs-audit shows which writes actually happen, so
+that you can move them to a volume first.
+
+The setting is called `readOnlyRootFilesystem` in Kubernetes,
+`readonlyRootFilesystem` in Amazon ECS and `--read-only` in Docker.
 
 ```console
 $ sudo ./rofs-audit run
@@ -13,7 +22,7 @@ CONTAINER     PID  PROCESS   EXECUTABLE    PARENT    OPERATION  PATH           C
 0123456789ab  129  start.sh  /bin/busybox  sh        openat     /etc/app.conf  1
 0123456789ab  130  busybox   /bin/busybox  start.sh  mkdir      /tmp/cache     1
 
-VIOLATIONS: the operations above need a writable volume or a change before readOnlyRootFilesystem is enabled.
+VIOLATIONS: the operations above need a writable volume or a change before the root filesystem is made read-only.
 ```
 
 ## Requirements
@@ -80,11 +89,13 @@ Prints the version.
 
 ### Running in a container
 
-The container needs full privileges, the host's cgroup namespace and, if
-`/proc/config.gz` does not exist, the host's `/boot`. `--pid=host` is not needed.
+The container needs `CAP_SYS_ADMIN`, to load the eBPF programs and to mount the
+filesystems of the self-test. AppArmor's default profile forbids mounting, so it has
+to be turned off for this container. The host's `/boot` is only needed if
+`/proc/config.gz` does not exist.
 
 ```sh
-docker run --rm -it --privileged --cgroupns=host \
+docker run --rm -it --cap-add SYS_ADMIN --security-opt apparmor=unconfined --cgroupns=host \
   -v "$PWD/rofs-audit:/rofs-audit:ro" -v /boot:/boot:ro \
   alpine /rofs-audit run
 ```
@@ -142,6 +153,10 @@ rofs-audit did not record, the audit does not start.
 
 The unit tests need Linux: `go test ./...`. To test the eBPF programs against the
 running kernel, use `sudo ./rofs-audit check`.
+
+After changing `bpf/audit.bpf.c`, run `bpf/build.sh` and commit the new
+`internal/probe/audit_*.o`. It needs Docker and builds the same files on every
+machine.
 
 Bug reports and pull requests are welcome. For a kernel problem, include the
 output of `uname -r` and `rofs-audit check`.

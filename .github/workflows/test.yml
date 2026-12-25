@@ -34,7 +34,7 @@ jobs:
       - name: Self-test in a container
         if: ${{ !cancelled() }}
         run: |
-          docker run --rm --privileged --cgroupns=host \
+          docker run --rm --cap-add SYS_ADMIN --security-opt apparmor=unconfined --cgroupns=host \
             -v "$PWD/rofs-audit:/rofs-audit:ro" -v /boot:/boot:ro \
             alpine /rofs-audit check
       - name: Audit containers
