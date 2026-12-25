@@ -25,6 +25,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/konoui/rofs-audit/internal/probe"
+	"github.com/konoui/rofs-audit/internal/uring"
 )
 
 // WorkerArg makes the binary run the operations instead of the command line.
@@ -115,22 +116,30 @@ func Run(p *probe.Probe, full bool, other func(probe.Event)) ([]Result, error) {
 		return nil, err
 	}
 	recorded := map[int]bool{}
-	var pid uint32 // the worker's, as seen by the host
+	var pid uint32              // the worker's, as seen by the host
+	threads := map[string]int{} // operations by the kernel thread that performs them
 	for _, e := range events {
-		if name, ok := strings.CutPrefix(e.Comm, prefix); ok {
-			pid = e.PID
-			if i, err := strconv.Atoi(name); err == nil {
-				recorded[i] = true
-			}
+		name, ok := strings.CutPrefix(e.Comm, prefix)
+		if !ok {
+			continue
+		}
+		pid = e.PID
+		if i, err := strconv.Atoi(strings.TrimPrefix(name, uringMark)); err != nil {
+			continue
+		} else if strings.HasPrefix(name, uringMark) {
+			threads[uring.WorkerName(e.TID)] = i
+		} else {
+			recorded[i] = true
 		}
 	}
 	for _, e := range events {
-		switch {
-		case strings.HasPrefix(e.Comm, prefix):
-		case e.PID == pid && strings.HasPrefix(e.Comm, uringWorker):
-			recorded[slices.IndexFunc(results, func(r Result) bool { return r.Op == uringOp })] = true
-		default:
+		if strings.HasPrefix(e.Comm, prefix) {
+			continue
+		}
+		if e.PID != pid {
 			other(e)
+		} else if i, ok := threads[e.Comm]; ok {
+			recorded[i] = true
 		}
 	}
 	return results, compare(results, recorded)
@@ -251,13 +260,42 @@ func full(prefix string) ([]Result, error) {
 	return results, nil
 }
 
-// runAs runs o while the process has the name comm.
+// runAs runs o while the thread has the name comm.
 func runAs(comm, idle string, o op, dir string) (string, error) {
+	if strings.HasPrefix(o.name, uringPrefix) {
+		return runUring(comm, idle, o, dir)
+	}
 	if err := setComm(comm); err != nil {
 		return "", err
 	}
 	got := outcome(o.run(dir))
 	return got, setComm(idle)
+}
+
+// uringMark precedes the index in the name of a thread that is about to use
+// io_uring.
+const uringMark = "@"
+
+// runUring runs o in a new thread. The kernel thread that performs the operation
+// is named after its ID. To make the ID known, the new thread first does
+// something that is recorded.
+func runUring(comm, idle string, o op, dir string) (got string, err error) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.LockOSThread() // and never unlock: the thread ends here
+		if index := strings.TrimPrefix(comm, idle); index != "" {
+			if err = setComm(idle + uringMark + index); err != nil {
+				return
+			}
+			_ = unix.Access(file(dir), unix.W_OK)
+		}
+		if err = setComm(comm); err == nil {
+			got = outcome(o.run(dir))
+		}
+	}()
+	<-done
+	return got, err
 }
 
 func mountOverlay(base string, readOnly bool) (string, error) {

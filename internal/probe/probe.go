@@ -49,7 +49,7 @@ type ID [2]uint64
 type Event struct {
 	ID            ID
 	Cgroup        uint64
-	PID           uint32 // of the first occurrence, as seen by the host
+	PID, TID      uint32 // of the first occurrence, as seen by the host
 	Operation     string // "open", "mkdirat", ...
 	Comm          string // thread name
 	Executable    string // empty for kernel threads
@@ -200,9 +200,13 @@ func decode(b []byte) (Event, error) {
 	if s, ok := syscallTable[uint32(r.Syscall)]; ok {
 		op = s.name
 	}
+	comm := unix.ByteSliceToString(r.Comm[:])
+	if strings.HasPrefix(comm, "iou-") {
+		op = "io_uring" // a kernel thread, which is not in a system call
+	}
 	return Event{
-		ID: r.ID, Cgroup: r.Cgroup, PID: r.Tgid,
-		Operation: op, Comm: unix.ByteSliceToString(r.Comm[:]),
+		ID: r.ID, Cgroup: r.Cgroup, PID: r.Tgid, TID: r.Tid,
+		Operation: op, Comm: comm,
 		Executable: names(r.Exe[:], r.ExeComponents, r.ExeTruncated), Parent: unix.ByteSliceToString(r.Parent[:]),
 		Path: joinPath(&r), ContainerRoot: r.ContainerRoot == 1,
 	}, nil

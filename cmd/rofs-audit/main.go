@@ -155,8 +155,18 @@ func audit(args []string) int {
 	defer p.Close()
 	resolver := cgroup.NewResolver("/sys/fs/cgroup")
 	rep := report.New(resolver, opts.container)
-	if _, err := selftest.Run(p, false, rep.Add); err != nil {
+	results, err := selftest.Run(p, false, rep.Add)
+	if err != nil {
 		return fail(err)
+	}
+	var skipped []string
+	for _, r := range results {
+		if r.Skipped() {
+			skipped = append(skipped, r.Op)
+		}
+	}
+	if len(skipped) > 0 {
+		fmt.Fprintln(os.Stderr, "Not available to the self-test, so not tested:", strings.Join(skipped, ", "))
 	}
 	fmt.Fprintln(os.Stderr, "Self-test passed. Auditing; start the containers now.")
 

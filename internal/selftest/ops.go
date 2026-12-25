@@ -1,12 +1,13 @@
 package selftest
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/konoui/rofs-audit/internal/uring"
 )
 
 // op is one filesystem operation.
@@ -16,12 +17,12 @@ type op struct {
 	run     func(dir string) error
 }
 
-// errUnavailable is returned by operations that this kernel or the sandbox does
-// not offer. They cannot fail in a container either, so they are skipped.
-var errUnavailable = errors.New("not available")
+// errUnavailable is returned by operations that this kernel or seccomp does not
+// offer to the self-test. They are skipped.
+var errUnavailable = uring.ErrUnavailable
 
-// uringOp is recorded under the name of a kernel thread.
-const uringOp = "io_uring_open"
+// uringPrefix marks operations that a kernel thread performs.
+const uringPrefix = "uring_"
 
 // bindMount is left out if the self-test does not mount anything.
 const bindMount = "bind_mount"
@@ -163,7 +164,14 @@ var ops = []op{
 	{"ioctl_fsxattr", true, onFD(setFsxattr)},
 	{"file_setattr", true, setFileAttr},
 	{"dedupe", true, onFD(dedupe)},
-	{uringOp, true, uringOpen},
+	{"uring_open", true, func(d string) error { return uring.OpenWrite(file(d), true) }},
+	{"uring_open_inline", true, func(d string) error { return uring.OpenWrite(file(d), false) }},
+	{"uring_mkdir", true, func(d string) error { return uring.Mkdir(filepath.Join(d, "uring")) }},
+	{"uring_symlink", true, func(d string) error { return uring.Symlink("x", filepath.Join(d, "uring_symlink")) }},
+	{"uring_link", true, func(d string) error { return uring.Link(file(d), filepath.Join(d, "uring_link")) }},
+	{"uring_rename", true, func(d string) error { return uring.Rename(filepath.Join(d, "uring1"), filepath.Join(d, "uring2")) }},
+	{"uring_unlink", true, func(d string) error { return uring.Unlink(filepath.Join(d, "uring3")) }},
+	{"uring_setxattr", true, func(d string) error { return uring.Setxattr(file(d), xattrs+"c", "1") }},
 	{"access_w", true, func(d string) error { return unix.Access(file(d), unix.W_OK) }},
 	{"access_w_dir", true, func(d string) error { return unix.Access(d, unix.W_OK) }},
 	{"access_r", false, func(d string) error { return unix.Access(file(d), unix.R_OK) }},
@@ -177,7 +185,7 @@ func prepare(dir string) error {
 			return err
 		}
 	}
-	for _, f := range []string{"file", "unlink", "rename", "rename2"} {
+	for _, f := range []string{"file", "unlink", "rename", "rename2", "uring1", "uring3"} {
 		if err := os.WriteFile(filepath.Join(dir, f), []byte("data"), 0o644); err != nil {
 			return err
 		}

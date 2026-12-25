@@ -29,6 +29,7 @@ jobs:
       - run: go vet ./...
       - run: go test ./...
       - run: CGO_ENABLED=0 go build ./cmd/rofs-audit
+      - run: CGO_ENABLED=0 go build ./tools/uringmkdir
       - name: Self-test on the host
         run: sudo ./rofs-audit check
       - name: Self-test in a container
@@ -37,6 +38,14 @@ jobs:
           docker run --rm --cap-add SYS_ADMIN --security-opt apparmor=unconfined --cgroupns=host \
             -v "$PWD/rofs-audit:/rofs-audit:ro" -v /boot:/boot:ro \
             alpine /rofs-audit check
+      - name: Self-test without mounting, with io_uring
+        if: ${{ !cancelled() }}
+        run: |
+          docker run --rm --cap-add BPF --cap-add PERFMON --security-opt seccomp=unconfined \
+            -v "$PWD/rofs-audit:/rofs-audit:ro" -v /boot:/boot:ro \
+            alpine /rofs-audit run --duration 1s 2>&1 | tee selftest.txt
+          grep -q 'Self-test passed' selftest.txt
+          ! grep -q uring_ selftest.txt
       - name: Audit containers
         if: ${{ !cancelled() }}
         run: .github/audit-containers.sh sudo ./rofs-audit
