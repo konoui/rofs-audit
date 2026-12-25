@@ -39,4 +39,11 @@ jobs:
             alpine /rofs-audit check
       - name: Audit containers
         if: ${{ !cancelled() }}
-        run: .github/audit-containers.sh
+        run: .github/audit-containers.sh sudo ./rofs-audit
+      - name: Audit containers from a container
+        if: ${{ !cancelled() }}
+        run: |
+          .github/audit-containers.sh \
+            docker run --rm --cap-add BPF --cap-add PERFMON --cgroupns=host \
+            -v "$PWD/rofs-audit:/rofs-audit:ro" -v /boot:/boot:ro \
+            alpine /rofs-audit

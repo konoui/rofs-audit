@@ -84,7 +84,7 @@ func Start() (*Probe, error) {
 			return nil, fmt.Errorf("cannot confirm that the kernel was built without LTO; "+
 				"mount the host's /boot read-only if /proc/config.gz does not exist: %w", err)
 		}
-		return nil, fmt.Errorf("load eBPF programs (this needs root or CAP_BPF, CAP_PERFMON and CAP_SYS_ADMIN): %w",
+		return nil, fmt.Errorf("load eBPF programs (this needs root or CAP_BPF and CAP_PERFMON): %w",
 			errors.Join(err, memlockErr))
 	}
 	p := &Probe{coll: coll}

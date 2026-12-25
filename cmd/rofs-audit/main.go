@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -44,10 +45,10 @@ func run(args []string) int {
 	}
 	switch args[0] {
 	case selftest.WorkerArg:
-		if len(args) != 2 {
+		if len(args) != 3 {
 			return fail(errors.New("internal command"))
 		}
-		return fail(selftest.Worker(args[1]))
+		return fail(selftest.Worker(args[1], args[2]))
 	case "check":
 		return check()
 	case "run":
@@ -76,11 +77,15 @@ func check() int {
 		return fail(err)
 	}
 	defer p.Close()
-	results, err := selftest.Run(p, func(probe.Event) {})
+	results, err := selftest.Run(p, true, func(probe.Event) {})
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "OPERATION\tREAD-ONLY\tWRITABLE\tRECORDED\tRESULT")
+	var unexpected []string
 	for _, r := range results {
 		verdict := "ok"
+		if r.Unexpected() {
+			unexpected = append(unexpected, r.Op)
+		}
 		if r.Missed() {
 			verdict = "MISSED"
 		} else if r.Extra() {
@@ -91,6 +96,10 @@ func check() int {
 	w.Flush()
 	if err != nil {
 		return fail(err)
+	}
+	if len(unexpected) > 0 {
+		return fail(fmt.Errorf("the self-test of \"run\" does not fit this kernel, which treats these operations differently: %s",
+			strings.Join(unexpected, ", ")))
 	}
 	if code := fail(lossError(p)); code != exitClean {
 		return code
@@ -144,7 +153,7 @@ func audit(args []string) int {
 	defer p.Close()
 	resolver := cgroup.NewResolver("/sys/fs/cgroup")
 	rep := report.New(resolver, opts.container)
-	if _, err := selftest.Run(p, rep.Add); err != nil {
+	if _, err := selftest.Run(p, false, rep.Add); err != nil {
 		return fail(err)
 	}
 	fmt.Fprintln(os.Stderr, "Self-test passed. Auditing; start the containers now.")

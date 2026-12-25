@@ -90,12 +90,23 @@ this is common, and the audit then ends as `INCOMPLETE`. In a stress test with
 
 ## Self-test
 
-The conditions are the argument; the self-test tries to refute it. It runs each
-operation on a read-only overlayfs, to learn what the kernel does, and on a
-writable one with the audit attached. Passing does not prove the claim, but a
-single missed operation disproves it for that kernel, and the audit stops.
+The conditions are the argument; the self-test tries to refute it. Passing does not
+prove the claim, but a single missed operation disproves it for that kernel, and the
+audit stops. There are two variants:
 
-Disabling any one of the four hooks makes the self-test fail.
+- The **full** test runs each operation on a read-only overlayfs, to learn what the
+  kernel does, and on a writable one with the audit attached. It has to mount both,
+  which needs `CAP_SYS_ADMIN`.
+- The **light** test only runs the operations on the writable root filesystem of its
+  own container. Which of them a read-only mount refuses comes from a list.
+
+`run` uses the light test if its temporary directory or `/` is on a writable
+overlayfs, as in most containers, and the full test otherwise. `check` always uses
+the full test and also compares the list with the kernel.
+
+Both notice a hook that does not fire or that misreads its arguments: disabling any
+one of the four hooks makes both fail. Only the full test notices if a kernel starts
+to refuse an operation that is not refused today, and an operation on a bind mount.
 
 ## Known over-reporting
 

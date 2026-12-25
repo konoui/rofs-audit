@@ -1,8 +1,9 @@
 // Package selftest proves, on the running kernel, that the audit records every
 // operation that a read-only root filesystem refuses.
 //
-// Each operation runs twice on overlayfs: once mounted read-only, to learn
-// what the kernel really does, and once writable with the audit attached.
+// Each operation runs on a writable overlayfs with the audit attached. The full
+// test also runs it on a read-only one, to learn what the kernel really does.
+// The light test relies on a list instead and mounts nothing.
 package selftest
 
 import (
@@ -15,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -42,12 +44,38 @@ func (r Result) Missed() bool { return r.ReadOnly == "EROFS" && !r.Recorded }
 // Extra reports an operation that is recorded although it would succeed.
 func (r Result) Extra() bool { return r.ReadOnly != "EROFS" && r.Recorded }
 
+// Unexpected reports that the list used by the light test is wrong for this
+// kernel.
+func (r Result) Unexpected() bool {
+	return slices.ContainsFunc(ops, func(o op) bool { return o.name == r.Op && o.refused != (r.ReadOnly == "EROFS") })
+}
+
+// overlayDir returns a directory on a writable overlayfs, or "". In a container
+// this is usually the temporary directory. It must not try to write: that
+// would be recorded.
+func overlayDir() string {
+	for _, dir := range []string{os.TempDir(), "/"} {
+		var st unix.Statfs_t
+		if unix.Statfs(dir, &st) == nil && st.Type == unix.OVERLAYFS_SUPER_MAGIC && st.Flags&unix.ST_RDONLY == 0 {
+			return dir
+		}
+	}
+	return ""
+}
+
 // Run executes the self-test against a started probe. It fails if the audit
 // missed an operation that the read-only mount refused.
 //
+// Unless full is set, it is the light test if there is an overlayfs to run it
+// on. The full test needs CAP_SYS_ADMIN.
+//
 // Operations of other processes that are recorded meanwhile go to other. They
 // must not be discarded, because the probe reports a repeated operation once.
-func Run(p *probe.Probe, other func(probe.Event)) ([]Result, error) {
+func Run(p *probe.Probe, full bool, other func(probe.Event)) ([]Result, error) {
+	dir := ""
+	if !full {
+		dir = overlayDir()
+	}
 	self, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -59,10 +87,16 @@ func Run(p *probe.Probe, other func(probe.Event)) ([]Result, error) {
 		return nil, err
 	}
 	prefix := hex.EncodeToString(token[:]) + ":"
-	cmd := exec.Command(self, WorkerArg, prefix)
+	cmd := exec.Command(self, WorkerArg, prefix, dir)
 	cmd.Stderr = os.Stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Unshareflags: syscall.CLONE_NEWNS}
+	if dir == "" {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Unshareflags: syscall.CLONE_NEWNS}
+	}
 	out, err := cmd.Output()
+	if errors.Is(err, unix.EPERM) && dir == "" {
+		return nil, fmt.Errorf("the self-test has to mount an overlayfs, which needs CAP_SYS_ADMIN, "+
+			"or for \"run\" a container with a writable root filesystem on overlayfs: %w", err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("self-test worker: %w", err)
 	}
@@ -111,25 +145,69 @@ func compare(results []Result, recorded map[int]bool) error {
 	return nil
 }
 
-// Worker runs every operation and prints the outcomes. It must be started in
-// its own mount namespace, which takes all test mounts down when it exits.
+// Worker runs the operations and prints the outcomes: the light test in dir, or
+// the full test if dir is empty. For the full test it must be started in its own
+// mount namespace, which takes all test mounts down when it exits.
+//
 // While an operation runs on the writable mount, the process name is prefix
-// followed by the operation's index; otherwise it is only prefix.
-func Worker(prefix string) error {
+// followed by the index of its result; otherwise it is only prefix.
+func Worker(prefix, dir string) error {
 	runtime.LockOSThread()
 	if err := setComm(prefix); err != nil {
 		return err
 	}
-	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
-		return fmt.Errorf("make mounts private: %w", err)
+	var results []Result
+	var err error
+	if dir == "" {
+		results, err = full(prefix)
+	} else {
+		results, err = light(prefix, dir)
 	}
-	root, err := os.MkdirTemp("", "rofs-audit-")
 	if err != nil {
 		return err
 	}
+	return json.NewEncoder(os.Stdout).Encode(results)
+}
+
+func light(prefix, parent string) ([]Result, error) {
+	dir, err := os.MkdirTemp(parent, "rofs-audit-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	xattrs = "user."
+	if err := prepare(dir); err != nil {
+		return nil, fmt.Errorf("prepare test files: %w", err)
+	}
+	var results []Result
+	for _, o := range ops {
+		if o.name == bindMount {
+			continue
+		}
+		got, err := runAs(prefix+strconv.Itoa(len(results)), prefix, o, dir)
+		if err != nil {
+			return nil, err
+		}
+		r := Result{Op: o.name, ReadOnly: "ok", Writable: got}
+		if o.refused {
+			r.ReadOnly = "EROFS"
+		}
+		results = append(results, r)
+	}
+	return results, nil
+}
+
+func full(prefix string) ([]Result, error) {
+	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
+		return nil, fmt.Errorf("make mounts private: %w", err)
+	}
+	root, err := os.MkdirTemp("", "rofs-audit-")
+	if err != nil {
+		return nil, err
+	}
 	defer os.Remove(root)
 	if err := unix.Mount("tmpfs", root, "tmpfs", 0, "size=16m"); err != nil {
-		return fmt.Errorf("mount tmpfs: %w", err)
+		return nil, fmt.Errorf("mount tmpfs: %w", err)
 	}
 	defer unix.Unmount(root, unix.MNT_DETACH)
 
@@ -137,19 +215,16 @@ func Worker(prefix string) error {
 	for _, readOnly := range []bool{true, false} {
 		dir, err := mountOverlay(filepath.Join(root, fmt.Sprintf("ro-%t", readOnly)), readOnly)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for i, o := range ops {
 			comm := prefix
 			if !readOnly {
 				comm += strconv.Itoa(i)
 			}
-			if err := setComm(comm); err != nil {
-				return err
-			}
-			got := outcome(o.run(dir))
-			if err := setComm(prefix); err != nil {
-				return err
+			got, err := runAs(comm, prefix, o, dir)
+			if err != nil {
+				return nil, err
 			}
 			results[i].Op = o.name
 			if readOnly {
@@ -159,7 +234,16 @@ func Worker(prefix string) error {
 			}
 		}
 	}
-	return json.NewEncoder(os.Stdout).Encode(results)
+	return results, nil
+}
+
+// runAs runs o while the process has the name comm.
+func runAs(comm, idle string, o op, dir string) (string, error) {
+	if err := setComm(comm); err != nil {
+		return "", err
+	}
+	got := outcome(o.run(dir))
+	return got, setComm(idle)
 }
 
 func mountOverlay(base string, readOnly bool) (string, error) {

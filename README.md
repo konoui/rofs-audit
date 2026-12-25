@@ -56,7 +56,7 @@ CGO_ENABLED=0 GOOS=linux go build ./cmd/rofs-audit
 
 ### `rofs-audit check`
 
-Runs the self-test and prints the result of each operation. Use it to find out
+Runs the full self-test and prints the result of each operation. Use it to find out
 whether a kernel can be audited. It takes no options and exits with 0 or 2.
 
 ```sh
@@ -89,16 +89,17 @@ Prints the version.
 
 ### Running in a container
 
-The container needs `CAP_SYS_ADMIN`, to load the eBPF programs and to mount the
-filesystems of the self-test. AppArmor's default profile forbids mounting, so it has
-to be turned off for this container. The host's `/boot` is only needed if
-`/proc/config.gz` does not exist.
+`run` needs `CAP_BPF` and `CAP_PERFMON`, and a writable root filesystem for its
+self-test. The host's `/boot` is only needed if `/proc/config.gz` does not exist.
 
 ```sh
-docker run --rm -it --cap-add SYS_ADMIN --security-opt apparmor=unconfined --cgroupns=host \
+docker run --rm -it --cap-add BPF --cap-add PERFMON --cgroupns=host \
   -v "$PWD/rofs-audit:/rofs-audit:ro" -v /boot:/boot:ro \
   alpine /rofs-audit run
 ```
+
+`check` mounts filesystems. Replace the two capabilities with
+`--cap-add SYS_ADMIN --security-opt apparmor=unconfined`.
 
 ### Reading the report
 
@@ -126,9 +127,9 @@ The eBPF programs are attached to the kernel functions that check whether a moun
 is writable. Operations on overlayfs are recorded; writes to volumes on other
 filesystems are not. The container runtime's own operations are counted separately.
 
-Before each audit, a self-test runs about 40 operations on a read-only overlayfs
-mount and on a writable one. If the read-only mount refuses an operation that
-rofs-audit did not record, the audit does not start.
+Before each audit, a self-test performs about 40 operations. If rofs-audit does not
+record one that a read-only root filesystem refuses, the audit does not start. On a
+host and with `check`, the operations also run on a read-only mount for comparison.
 
 [docs/design.md](docs/design.md) describes the hooks and their assumptions.
 
