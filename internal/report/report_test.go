@@ -111,12 +111,28 @@ func TestSawContainerThatOnlyStarted(t *testing.T) {
 	}
 }
 
-func TestFilterMatchesHostname(t *testing.T) {
+func TestFilterMatchesAnyHostnameOfContainer(t *testing.T) {
 	r := New("web-")
+	r.Add(probe.Event{CgroupPath: pathA, Hostname: "renamed", Path: "/early"})
 	r.Add(probe.Event{CgroupPath: pathA, Hostname: "web-1", Path: "/x"})
+	r.Add(probe.Event{CgroupPath: pathA, Hostname: "renamed", Path: "/late"})
 	r.Add(probe.Event{CgroupPath: pathB, Hostname: "db-1", Path: "/x"})
-	r.Add(probe.Event{CgroupPath: pathB, Path: "/unknown-hostname"})
-	if got := r.Entries(); len(got) != 2 || got[0].Hostname != "web-1" || got[1].Path != "/unknown-hostname" {
+	r.Add(probe.Event{CgroupPath: "/docker/" + strings.Repeat("c", 64), Path: "/unknown-hostname"})
+	got := r.Entries()
+	if len(got) != 4 {
 		t.Fatalf("unexpected entries: %+v", got)
+	}
+	for _, e := range got {
+		if e.Container == idB {
+			t.Errorf("another container was reported: %+v", e)
+		}
+	}
+}
+
+func TestOnlyOtherContainersIsClean(t *testing.T) {
+	r := New("web-")
+	r.Add(probe.Event{CgroupPath: pathB, Hostname: "db-1", Path: "/x"})
+	if r.HasViolations() || r.SawContainer() {
+		t.Error("another container was counted")
 	}
 }

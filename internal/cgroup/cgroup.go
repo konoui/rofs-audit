@@ -21,6 +21,19 @@ func ContainerID(path string) string {
 	return all[len(all)-1]
 }
 
+// LevelsToPod returns how far above path the parent of its innermost container
+// is. In Kubernetes and ECS this is the pod or task. It fails if path is not in a
+// container or the parent is the root, which holds the whole host.
+func LevelsToPod(path string) (int, bool) {
+	names := strings.Split(path, "/")
+	for i := len(names) - 1; i > 0; i-- {
+		if ContainerID(names[i]) != "" {
+			return len(names) - i, names[i-1] != ""
+		}
+	}
+	return 0, false
+}
+
 // HasContainer reports whether the cgroup v2 hierarchy mounted at root shows a
 // container whose ID contains text. In a container it usually does not show the
 // other ones.

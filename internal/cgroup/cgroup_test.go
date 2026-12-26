@@ -37,3 +37,21 @@ func TestHasContainer(t *testing.T) {
 		t.Error("found a container that does not exist")
 	}
 }
+
+func TestLevelsToPod(t *testing.T) {
+	id := strings.Repeat("0a", 32)
+	for path, want := range map[string]int{ // 0: not in a pod
+		"/kubepods.slice/kubepods-pod1.slice/cri-containerd-" + id + ".scope":        1,
+		"/kubepods.slice/kubepods-pod1.slice/cri-containerd-" + id + ".scope/init/x": 3,
+		"/ecs/task/" + id:                       1,
+		"/docker/" + id + "/kubelet/pod1/" + id: 1, // kind
+		".../pod1/" + id:                        1,
+		"/" + id:                                0,
+		"/user.slice/session-1.scope":           0,
+		"/":                                     0,
+	} {
+		if got, ok := LevelsToPod(path); ok != (want > 0) || ok && got != want {
+			t.Errorf("LevelsToPod(%q) = %d, %t", path, got, ok)
+		}
+	}
+}

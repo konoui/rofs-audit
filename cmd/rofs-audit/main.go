@@ -175,6 +175,7 @@ func audit(args []string) int {
 	if len(skipped) > 0 {
 		fmt.Fprintln(os.Stderr, "Not available to the self-test, so not tested:", strings.Join(skipped, ", "))
 	}
+	// This names the main thread, whichever thread runs this.
 	if err := os.WriteFile("/proc/self/comm", []byte(readyName), 0); err != nil {
 		return fail(err)
 	}

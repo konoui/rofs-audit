@@ -86,9 +86,9 @@ var programs = []string{"want_write", "want_write_file", "open_write", "access_w
 // Start checks the kernel, loads the programs and attaches every hook. It
 // fails if any of this is not possible: a partial audit is never started.
 //
-// With sidecar, it only records operations in the pod or ECS task that the
+// With ownPodOnly, it only records operations in the pod or ECS task that the
 // calling process belongs to.
-func Start(sidecar bool) (*Probe, error) {
+func Start(ownPodOnly bool) (*Probe, error) {
 	// Only needed before Linux 5.11. If it matters, loading fails below.
 	memlockErr := rlimit.RemoveMemlock()
 	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(object))
@@ -105,14 +105,14 @@ func Start(sidecar bool) (*Probe, error) {
 			errors.Join(err, memlockErr))
 	}
 	p := &Probe{coll: coll}
-	if err := p.attach(sidecar); err != nil {
+	if err := p.attach(ownPodOnly); err != nil {
 		p.Close()
 		return nil, err
 	}
 	return p, nil
 }
 
-func (p *Probe) attach(sidecar bool) error {
+func (p *Probe) attach(ownPodOnly bool) error {
 	none, err := p.coll.Programs["lto_none"].Run(&ebpf.RunOptions{})
 	if err != nil {
 		return fmt.Errorf("check the kernel configuration: %w", err)
@@ -120,7 +120,7 @@ func (p *Probe) attach(sidecar bool) error {
 	if none != 1 {
 		return ErrLTO
 	}
-	if sidecar {
+	if ownPodOnly {
 		if err := p.limitToOwnPod(); err != nil {
 			return fmt.Errorf("find the pod of this container: %w", err)
 		}
@@ -145,38 +145,31 @@ func (p *Probe) attach(sidecar bool) error {
 }
 
 func (p *Probe) limitToOwnPod() error {
-	level, err := p.coll.Programs["own_cgroup"].Run(&ebpf.RunOptions{})
+	if err := p.run("own_cgroup", nil); err != nil {
+		return err
+	}
+	raw, err := p.coll.Maps["own"].LookupBytes(uint32(0))
 	if err != nil {
 		return err
 	}
-	var own rawEvent
-	raw := unsafe.Slice((*byte)(unsafe.Pointer(&own)), unsafe.Sizeof(own))
-	if err := p.coll.Maps["own"].Lookup(uint32(0), raw); err != nil {
+	own, err := decode(raw)
+	if err != nil {
 		return err
 	}
-	path := cgroupPath(&own)
-	pod, ok := podLevel(path, int(level))
+	up, ok := cgroup.LevelsToPod(own.CgroupPath)
 	if !ok {
-		return fmt.Errorf("cgroup %q is not a container in a pod", path)
+		return fmt.Errorf("cgroup %q is not a container in a pod", own.CgroupPath)
 	}
-	ret, err := p.coll.Programs["set_scope"].Run(&ebpf.RunOptions{Context: uint32(pod)})
-	if err == nil && ret != 0 {
-		err = fmt.Errorf("set_scope returned %d", int32(ret))
-	}
-	return err
+	return p.run("set_scope", uint32(up))
 }
 
-// podLevel returns the level of the cgroup that holds the innermost container
-// in path and its siblings. level is the one of path itself; the root has 0.
-func podLevel(path string, level int) (int, bool) {
-	names := strings.Split(path, "/")
-	for i := len(names) - 1; i > 0; i-- {
-		if cgroup.ContainerID(names[i]) != "" {
-			pod := level - (len(names) - i)
-			return pod, pod > 0
-		}
+// run executes a program that returns 0 on success.
+func (p *Probe) run(name string, arg any) error {
+	ret, err := p.coll.Programs[name].Run(&ebpf.RunOptions{Context: arg})
+	if err == nil && ret != 0 {
+		err = fmt.Errorf("%s returned %d", name, int32(ret))
 	}
-	return 0, false
+	return err
 }
 
 // Flush makes Drain return once every event recorded so far has been read.
@@ -262,10 +255,18 @@ func decode(b []byte) (Event, error) {
 		op = "io_uring" // a kernel thread, which is not in a system call
 	}
 	return Event{
-		ID: r.ID, Cgroup: r.Cgroup, CgroupPath: cgroupPath(&r), Hostname: unix.ByteSliceToString(r.Hostname[:]), PID: r.Tgid, TID: r.Tid,
-		Operation: op, Comm: comm,
-		Executable: names(r.Exe[:], nameLen, int(r.ExeComponents), r.ExeTruncated == 1), Parent: unix.ByteSliceToString(r.Parent[:]),
-		Path: joinPath(&r), ContainerRoot: r.ContainerRoot == 1,
+		ID:            r.ID,
+		Cgroup:        r.Cgroup,
+		CgroupPath:    cgroupPath(&r),
+		Hostname:      unix.ByteSliceToString(r.Hostname[:]),
+		PID:           r.Tgid,
+		TID:           r.Tid,
+		Operation:     op,
+		Comm:          comm,
+		Executable:    names(r.Exe[:], nameLen, int(r.ExeComponents), r.ExeTruncated == 1),
+		Parent:        unix.ByteSliceToString(r.Parent[:]),
+		Path:          joinPath(&r),
+		ContainerRoot: r.ContainerRoot == 1,
 	}, nil
 }
 

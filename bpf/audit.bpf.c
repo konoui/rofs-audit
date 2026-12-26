@@ -263,27 +263,27 @@ static __always_inline void name_cgroup(struct event *e, struct task_struct *tas
 
 // The next two are run from user space before the audit starts.
 
-// Stores the names of the caller's cgroup in own, and returns its level.
+// Stores the names of the caller's cgroup in own.
 SEC("syscall")
 int own_cgroup(void *ctx)
 {
 	__u32 zero = 0;
-	struct task_struct *task = bpf_get_current_task_btf();
 	struct event *e = bpf_map_lookup_elem(&own, &zero);
 	if (!e)
 		return -1;
-	name_cgroup(e, task);
-	return BPF_CORE_READ(task, cgroups, dfl_cgrp, level);
+	name_cgroup(e, bpf_get_current_task_btf());
+	return 0;
 }
 
-struct level { __u32 level; };
+struct up { __u32 levels; };
 
-// Limits the audit to the caller's ancestor at the given level.
+// Limits the audit to the cgroup that is this many levels above the caller's.
 SEC("syscall")
-int set_scope(struct level *ctx)
+int set_scope(struct up *ctx)
 {
-	__u32 zero = 0;
-	struct scope s = {.level = ctx->level, .id = bpf_get_current_ancestor_cgroup_id(ctx->level)};
+	struct task_struct *task = bpf_get_current_task_btf();
+	__u32 zero = 0, level = BPF_CORE_READ(task, cgroups, dfl_cgrp, level) - ctx->levels;
+	struct scope s = {.level = level, .id = bpf_get_current_ancestor_cgroup_id(level)};
 	if (!s.id)
 		return -1;
 	return bpf_map_update_elem(&scope, &zero, &s, BPF_ANY);

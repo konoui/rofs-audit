@@ -48,7 +48,8 @@ type container struct {
 type Report struct {
 	Complete bool
 	filter   string
-	saw      bool // something happened in a container that matches filter
+	saw      bool            // something happened in a container that matches filter
+	matched  map[string]bool // names of the containers to report
 	groups   map[key]*group
 	ignored  int // operations by the runtime and other host processes
 }
@@ -56,22 +57,20 @@ type Report struct {
 // New returns an empty report. With filter, containers are left out if neither
 // their ID nor their hostname contains it.
 func New(filter string) *Report {
-	return &Report{filter: filter, groups: map[key]*group{}}
+	return &Report{filter: filter, matched: map[string]bool{}, groups: map[key]*group{}}
 }
 
 // Add records one event.
 func (r *Report) Add(e probe.Event) {
 	c := containerOf(e)
-	matches := strings.Contains(c.id, r.filter) || strings.Contains(e.Hostname, r.filter)
-	if c.id != "" && matches {
-		r.saw = true
+	// A container is only left out if it certainly is another one. A process can
+	// change its hostname, so one match counts for the whole container.
+	if c.id == "" || e.Hostname == "" || strings.Contains(c.id, r.filter) || strings.Contains(e.Hostname, r.filter) {
+		r.matched[c.name] = true
+		r.saw = r.saw || c.id != ""
 	}
 	if isRuntimeSetup(e) || c.host && !e.ContainerRoot {
 		r.ignored++
-		return
-	}
-	// An event is only dropped if it certainly belongs to another container.
-	if c.id != "" && e.Hostname != "" && !matches {
 		return
 	}
 	k := key{c.name, e.Hostname, e.Comm, e.Executable, e.Parent, e.Operation, e.Path}
@@ -119,13 +118,15 @@ func isRuntimeSetup(e probe.Event) bool {
 }
 
 // HasViolations reports whether anything would have failed.
-func (r *Report) HasViolations() bool { return len(r.groups) > 0 }
+func (r *Report) HasViolations() bool { return len(r.Entries()) > 0 }
 
 // Entries returns the violations in a stable order.
 func (r *Report) Entries() []Entry {
 	out := make([]Entry, 0, len(r.groups))
 	for k, g := range r.groups {
-		out = append(out, Entry{k.container, k.hostname, g.pid, k.process, k.executable, k.parent, k.operation, k.path, g.count})
+		if r.matched[k.container] {
+			out = append(out, Entry{k.container, k.hostname, g.pid, k.process, k.executable, k.parent, k.operation, k.path, g.count})
+		}
 	}
 	slices.SortFunc(out, func(a, b Entry) int {
 		return cmp.Or(
@@ -167,8 +168,9 @@ func (r *Report) WriteText(w io.Writer) error {
 		fmt.Fprintln(t, "CONTAINER\tHOSTNAME\tPID\tPROCESS\tEXECUTABLE\tPARENT\tOPERATION\tPATH\tCOUNT")
 		for _, e := range entries {
 			fmt.Fprintf(t, "%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\t%d\n",
-				printable(short(e.Container)), printable(cmp.Or(e.Hostname, "(unknown)")), e.PID, printable(e.Process), printable(cmp.Or(e.Executable, "(unknown)")),
-				printable(e.Parent), e.Operation, printable(cmp.Or(e.Path, "(unknown)")), e.Count)
+				printable(short(e.Container)), orUnknown(e.Hostname), e.PID,
+				printable(e.Process), orUnknown(e.Executable), printable(e.Parent),
+				e.Operation, orUnknown(e.Path), e.Count)
 		}
 		if err := t.Flush(); err != nil {
 			return err
@@ -189,6 +191,8 @@ func printable(s string) string {
 	q := strconv.Quote(s)
 	return strings.ReplaceAll(q[1:len(q)-1], `\"`, `"`)
 }
+
+func orUnknown(s string) string { return printable(cmp.Or(s, "(unknown)")) }
 
 func short(id string) string {
 	if cgroup.ContainerID(id) == id && len(id) == 64 {
