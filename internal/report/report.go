@@ -87,9 +87,9 @@ func (r *Report) Add(e probe.Event) {
 }
 
 // Ignored reports whether e is left out of the violations, because the container
-// runtime or another process outside of containers did it.
+// runtime did it to prepare a container, or a process outside of containers.
 func Ignored(e probe.Event) bool {
-	return e.Setup || containerOf(e).host && !e.ContainerRoot
+	return !e.ContainerRoot && (containerOf(e).host || cgroup.Outside(e.RuntimePath, e.CgroupPath))
 }
 
 func containerOf(e probe.Event) container {

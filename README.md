@@ -108,12 +108,10 @@ needed.
 
 ### Running in Kubernetes
 
-Build an image from the binary and set its name in one of the examples:
+After building, create an image and set its name in one of the examples:
 
-```dockerfile
-FROM scratch
-COPY rofs-audit /
-ENTRYPOINT ["/rofs-audit"]
+```sh
+docker build -t <image> -f examples/Dockerfile .
 ```
 
 - [examples/daemonset.yaml](examples/daemonset.yaml) audits every container on each
@@ -121,8 +119,8 @@ ENTRYPOINT ["/rofs-audit"]
 - [examples/sidecar.yaml](examples/sidecar.yaml) audits a single pod. It needs
   Kubernetes 1.29 or later.
 
-The report is printed when rofs-audit stops, and deleted together with its pod.
-Before deleting the pod, follow its log with `kubectl logs -f`.
+The report is printed when rofs-audit stops and is deleted with its pod. Each example
+says how to read it.
 
 ### Reading the report
 

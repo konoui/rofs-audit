@@ -49,7 +49,6 @@ struct cgroup { struct cgroup_subsys_state self; int level; struct kernfs_node *
 struct css_set { struct cgroup *dfl_cgrp; };
 struct new_utsname { char nodename[65]; };
 struct uts_namespace { struct new_utsname name; };
-struct mnt_namespace;
 struct nsproxy { struct uts_namespace *uts_ns; struct mnt_namespace *mnt_ns; };
 struct task_struct {
 	struct nsproxy *nsproxy;
@@ -79,7 +78,7 @@ struct cgroup_path {
 // increases its counter. Read by internal/probe/probe.go.
 struct event {
 	__u64 cgroup;
-	__u64 runtime;        // cgroup of the container runtime, if the task may be preparing a container
+	__u64 runtime;        // see runtime_of(); keeps setup apart from the same operation by others
 	__u32 dev;
 	__s32 syscall;
 	__u8 hook;
@@ -155,7 +154,7 @@ struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__uint(max_entries, 1);
 	__type(key, __u32);
-	__type(value, struct event);
+	__type(value, struct cgroup_path);
 } own SEC(".maps");
 
 // Strong reference: loading fails if the kernel configuration is not readable.
@@ -276,10 +275,10 @@ SEC("syscall")
 int own_cgroup(void *ctx)
 {
 	__u32 zero = 0;
-	struct event *e = bpf_map_lookup_elem(&own, &zero);
-	if (!e)
+	struct cgroup_path *p = bpf_map_lookup_elem(&own, &zero);
+	if (!p)
 		return -1;
-	name_cgroup(&e->cgroup_path, BPF_CORE_READ(bpf_get_current_task_btf(), cgroups, dfl_cgrp));
+	name_cgroup(p, BPF_CORE_READ(bpf_get_current_task_btf(), cgroups, dfl_cgrp));
 	return 0;
 }
 
@@ -314,16 +313,16 @@ static __always_inline void count_drop(void)
 
 // Returns the cgroup of the container runtime if the task may be preparing a
 // container, otherwise 0. Such a task has its own mount namespace, but still the root
-// of the runtime, which is its first parent in another cgroup. User space also checks
-// that this cgroup is outside of the container.
+// of the runtime, which is its first parent in another cgroup, and so has every
+// process in between. User space also checks that the cgroup is outside of the
+// container.
 static __always_inline struct cgroup *runtime_of(struct task_struct *task)
 {
 	struct cgroup *cgroup = BPF_CORE_READ(task, cgroups, dfl_cgrp);
 	struct mnt_namespace *ns = BPF_CORE_READ(task, nsproxy, mnt_ns);
 	struct dentry *root = BPF_CORE_READ(task, fs, root.dentry);
 	struct vfsmount *mnt = BPF_CORE_READ(task, fs, root.mnt);
-	struct mount *m = (void *)mnt - bpf_core_field_offset(struct mount, mnt);
-	struct mount *top = BPF_CORE_READ(m, mnt_parent);
+	struct mount *top = BPF_CORE_READ(container_of(mnt, struct mount, mnt), mnt_parent);
 
 	// The root of a mount namespace is mounted on the topmost mount, which is its
 	// own parent. A chroot to a volume is further down.
@@ -332,12 +331,11 @@ static __always_inline struct cgroup *runtime_of(struct task_struct *task)
 	#pragma clang loop unroll(full)
 	for (int i = 0; i < MAX_PARENTS; i++) {
 		task = BPF_CORE_READ(task, real_parent);
-		struct cgroup *other = BPF_CORE_READ(task, cgroups, dfl_cgrp);
-		if (other == cgroup)
-			continue;
-		if (BPF_CORE_READ(task, fs, root.dentry) != root || BPF_CORE_READ(task, nsproxy, mnt_ns) == ns)
+		if (BPF_CORE_READ(task, fs, root.dentry) != root)
 			return 0;
-		return other;
+		struct cgroup *other = BPF_CORE_READ(task, cgroups, dfl_cgrp);
+		if (other != cgroup)
+			return BPF_CORE_READ(task, nsproxy, mnt_ns) != ns ? other : 0;
 	}
 	return 0;
 }
@@ -361,7 +359,8 @@ static __always_inline int record(struct super_block *sb, __u32 hook, struct den
 	e->hook = hook;
 	e->container_root = BPF_CORE_READ(task, fs, root.mnt, mnt_sb) == sb;
 	struct cgroup *runtime = e->container_root ? 0 : runtime_of(task);
-	e->runtime = BPF_CORE_READ(runtime, kn, id);
+	if (runtime)
+		e->runtime = BPF_CORE_READ(runtime, kn, id);
 	bpf_get_current_comm(e->comm, sizeof(e->comm));
 	BPF_CORE_READ_STR_INTO(&e->parent, task, real_parent, group_leader, comm);
 	walk(BPF_CORE_READ(task, mm, exe_file, f_path.dentry), e->exe, &e->exe_components, &e->exe_truncated);

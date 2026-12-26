@@ -13,6 +13,8 @@ var (
 	idB   = strings.Repeat("b", 64)
 	pathA = "/docker/" + idA
 	pathB = "/docker/" + idB
+
+	runtime = "/system.slice/docker.service"
 )
 
 func TestFilterKeepsUnresolvedContainers(t *testing.T) {
@@ -28,13 +30,19 @@ func TestFilterKeepsUnresolvedContainers(t *testing.T) {
 
 func TestOnlySetupIsIgnoredInContainers(t *testing.T) {
 	r := New("")
-	r.Add(probe.Event{CgroupPath: pathA, Comm: "cp", Setup: true})
+	r.Add(probe.Event{CgroupPath: pathA, RuntimePath: runtime})
 	if r.HasViolations() {
 		t.Fatal("container setup counted as a violation")
 	}
-	r.Add(probe.Event{CgroupPath: pathA, Comm: "runc:[2:INIT]"})
-	if !r.HasViolations() {
-		t.Fatal("an operation was ignored because of its process name")
+	for _, e := range []probe.Event{
+		{CgroupPath: pathA, Path: "/root", RuntimePath: runtime, ContainerRoot: true},
+		{CgroupPath: pathA, Path: "/nested", RuntimePath: pathA},
+		{CgroupPath: pathA, Path: "/unknown", RuntimePath: "..."},
+	} {
+		r.Add(e)
+	}
+	if got := r.Entries(); len(got) != 3 {
+		t.Fatalf("unexpected entries: %+v", got)
 	}
 }
 
@@ -78,15 +86,14 @@ func TestTextEscapesControlCharacters(t *testing.T) {
 }
 
 func TestOnlyKnownHostProcessesAreIgnored(t *testing.T) {
-	const host = "/system.slice/docker.service"
 	r := New("")
-	r.Add(probe.Event{CgroupPath: host, Comm: "dockerd", Path: "/etc/hosts"})
+	r.Add(probe.Event{CgroupPath: runtime, Comm: "dockerd", Path: "/etc/hosts"})
 	if r.HasViolations() {
 		t.Fatal("an operation of the runtime counted as a violation")
 	}
 	for _, e := range []probe.Event{
 		{CgroupPath: pathA, Path: "/container"},
-		{CgroupPath: host, Path: "/root", ContainerRoot: true},
+		{CgroupPath: runtime, Path: "/root", ContainerRoot: true},
 		{Path: "/unknown"},
 		{CgroupPath: ".../deep", Path: "/unknown"},
 	} {
@@ -103,8 +110,8 @@ func TestSawContainerThatOnlyStarted(t *testing.T) {
 		if r.SawContainer() {
 			t.Errorf("%q: found a container without any event", filter)
 		}
-		r.Add(probe.Event{CgroupPath: "/system.slice/docker.service"})
-		r.Add(probe.Event{CgroupPath: pathA, Hostname: "h", Setup: true})
+		r.Add(probe.Event{CgroupPath: runtime})
+		r.Add(probe.Event{CgroupPath: pathA, Hostname: "h", RuntimePath: runtime})
 		if r.SawContainer() != want {
 			t.Errorf("%q: got %t", filter, !want)
 		}

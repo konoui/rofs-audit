@@ -10,7 +10,7 @@ kind: Pod
 metadata: {name: clean-runc}
 spec:
   restartPolicy: Never
-  containers: [{name: app, image: alpine, command: ["true"]}]
+  containers: [{name: app, image: alpine:3, command: ["true"]}]
 ---
 apiVersion: v1
 kind: Pod
@@ -18,7 +18,7 @@ metadata: {name: clean-crun}
 spec:
   runtimeClassName: crun
   restartPolicy: Never
-  containers: [{name: app, image: alpine, command: ["true"]}]
+  containers: [{name: app, image: alpine:3, command: ["true"]}]
 ---
 apiVersion: v1
 kind: Pod
@@ -26,14 +26,14 @@ metadata: {name: clean-hostpid}
 spec:
   hostPID: true
   restartPolicy: Never
-  containers: [{name: app, image: alpine, command: ["true"]}]
+  containers: [{name: app, image: alpine:3, command: ["true"]}]
 ---
 apiVersion: v1
 kind: Pod
 metadata: {name: write-runc}
 spec:
   restartPolicy: Never
-  containers: [{name: app, image: alpine, command: [mkdir, /srv/found]}]
+  containers: [{name: app, image: alpine:3, command: [mkdir, /srv/found]}]
 ---
 apiVersion: v1
 kind: Pod
@@ -41,7 +41,7 @@ metadata: {name: write-crun}
 spec:
   runtimeClassName: crun
   restartPolicy: Never
-  containers: [{name: app, image: alpine, command: [mkdir, /srv/found]}]
+  containers: [{name: app, image: alpine:3, command: [mkdir, /srv/found]}]
 ---
 # chroot to a volume, in a new mount and PID namespace, with a name like runc's
 apiVersion: v1
@@ -51,7 +51,7 @@ spec:
   restartPolicy: Never
   containers:
     - name: app
-      image: alpine
+      image: alpine:3
       securityContext: {capabilities: {add: [SYS_ADMIN]}, appArmorProfile: {type: Unconfined}}
       volumeMounts: [{name: root, mountPath: /root2}]
       command:
@@ -70,7 +70,8 @@ spec:
           chroot . '/runc:[x'
   volumes: [{name: root, emptyDir: {}}]
 ---
-# a container of its own: another root, cgroup and mount namespace
+# a container of its own: another root, cgroup and mount namespace. The last "true"
+# keeps the shell, which is the parent in the outer cgroup.
 apiVersion: v1
 kind: Pod
 metadata: {name: write-nested}
@@ -78,7 +79,7 @@ spec:
   restartPolicy: Never
   containers:
     - name: app
-      image: alpine
+      image: alpine:3
       securityContext: {privileged: true}
       command:
         - unshare
@@ -106,7 +107,7 @@ spec:
   restartPolicy: Never
   containers:
     - name: app
-      image: alpine
+      image: alpine:3
       volumeMounts: [{name: host, mountPath: /host}]
       command: [sh, -ec, "exec 3</srv; chroot /host mkdir /proc/self/fd/3/found"]
   volumes: [{name: host, hostPath: {path: /}}]
@@ -120,6 +121,20 @@ spec:
   restartPolicy: Never
   containers:
     - name: app
-      image: alpine
+      image: alpine:3
       securityContext: {privileged: true}
       command: [sh, -ec, "exec 3</srv; nsenter -t 1 -m mkdir /proc/self/fd/3/found"]
+---
+# the same with a new mount namespace. The last "true" keeps the shell, which has the
+# container's root.
+apiVersion: v1
+kind: Pod
+metadata: {name: write-unshare}
+spec:
+  hostPID: true
+  restartPolicy: Never
+  containers:
+    - name: app
+      image: alpine:3
+      securityContext: {privileged: true}
+      command: [sh, -ec, "exec 3</srv; nsenter -t 1 -m unshare -m mkdir /proc/self/fd/3/found; true"]

@@ -68,6 +68,7 @@ type Event struct {
 	ID            ID
 	Cgroup        uint64
 	CgroupPath    string // starts with "..." instead of "/" if the beginning is unknown
+	RuntimePath   string // cgroup of the container runtime if the process may be preparing a container, otherwise "..."
 	Hostname      string // of the process; in Kubernetes usually the pod name
 	PID, TID      uint32 // of the first occurrence, as seen by the host
 	Operation     string // "open", "mkdirat", ...
@@ -76,7 +77,6 @@ type Event struct {
 	Parent        string // process name of the parent
 	Path          string // best effort; empty when it could not be determined
 	ContainerRoot bool   // the process runs with this overlayfs as its root
-	Setup         bool   // the container runtime is preparing a container
 }
 
 // Probe is a running audit.
@@ -155,17 +155,13 @@ func (p *Probe) limitToOwnPod() error {
 	if err := p.run("own_cgroup", nil); err != nil {
 		return err
 	}
-	raw, err := p.coll.Maps["own"].LookupBytes(uint32(0))
-	if err != nil {
+	var own rawCgroupPath
+	if err := p.coll.Maps["own"].Lookup(uint32(0), &own); err != nil {
 		return err
 	}
-	own, err := decode(raw)
-	if err != nil {
-		return err
-	}
-	up, ok := cgroup.LevelsToPod(own.CgroupPath)
+	up, ok := cgroup.LevelsToPod(own.String())
 	if !ok {
-		return fmt.Errorf("cgroup %q is not a container in a pod", own.CgroupPath)
+		return fmt.Errorf("cgroup %q is not a container in a pod", own.String())
 	}
 	return p.run("set_scope", uint32(up))
 }
@@ -261,11 +257,11 @@ func decode(b []byte) (Event, error) {
 	if strings.HasPrefix(comm, "iou-") {
 		op = "io_uring" // a kernel thread, which is not in a system call
 	}
-	path := r.CgroupPath.String()
 	return Event{
 		ID:            r.ID,
 		Cgroup:        r.Cgroup,
-		CgroupPath:    path,
+		CgroupPath:    r.CgroupPath.String(),
+		RuntimePath:   r.RuntimePath.String(),
 		Hostname:      unix.ByteSliceToString(r.Hostname[:]),
 		PID:           r.Tgid,
 		TID:           r.Tid,
@@ -275,7 +271,6 @@ func decode(b []byte) (Event, error) {
 		Parent:        unix.ByteSliceToString(r.Parent[:]),
 		Path:          joinPath(&r),
 		ContainerRoot: r.ContainerRoot == 1,
-		Setup:         cgroup.Outside(r.RuntimePath.String(), path),
 	}, nil
 }
 

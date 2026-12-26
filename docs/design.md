@@ -68,7 +68,7 @@ Without link-time optimization the compiler cannot copy them into a caller, so
 every call reaches the function's entry. `CONFIG_LTO_NONE` is read from the
 running kernel; without it the audit does not start.
 
-### 3. The filter only errs towards reporting
+### 3. The filter errs towards reporting
 
 Any overlayfs mount counts, not only the process's current root. This includes
 bind mounts of the root filesystem and processes in a `chroot`. Device nodes,
@@ -79,14 +79,14 @@ the process is not the overlayfs that it writes to:
 
 - The container runtime or one of its hooks preparing a container, which they also do
   when the root will be read-only. Such a process has its own mount namespace, but
-  still has the root directory of the runtime that started it, and the runtime is not
-  in the container's cgroup.
+  it and its parents still have the root directory of the runtime, and the runtime is
+  not in the container's cgroup.
 - A process whose cgroup is known and is not a container's, such as `dockerd`
   creating `/etc/hosts`. If the cgroup cannot be determined, the event is reported.
 
-A privileged process can look like the first group and is then missed: it has to enter
-the host's mount namespace, create a new one there, and write to its container
-through a file descriptor that it opened before.
+There is one exception that is missed, because it looks like the first group: the first
+process of a privileged container enters the host's mount namespace, creates a new one
+there, and writes to its container through a file descriptor that it opened before.
 
 The eBPF program reads the names of the cgroup and its parents when the operation
 happens. rofs-audit therefore needs no access to the host's cgroups or processes, and

@@ -35,9 +35,8 @@ func LevelsToPod(path string) (int, bool) {
 // name of a cgroup next to the container.
 func Outside(other, path string) bool {
 	names := strings.Split(path, "/")
-	i := innermost(names)
-	container := strings.Join(names[:i+1], "/") + "/"
-	return i > 0 && names[0] == "" && strings.HasPrefix(other, "/") && !strings.HasPrefix(other+"/", container)
+	container := strings.Join(names[:innermost(names)+1], "/") + "/"
+	return strings.HasPrefix(path, "/") && strings.HasPrefix(other, "/") && !strings.HasPrefix(other+"/", container)
 }
 
 // innermost returns the index of the last name with a container ID, or 0.

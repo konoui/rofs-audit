@@ -11,12 +11,10 @@ k() { docker exec -i $node kubectl --kubeconfig /etc/kubernetes/admin.conf "$@";
 manifest() { sed -E 's/# (volume)/\1/' "examples/$1.yaml"; } # with /boot
 succeeded() { k wait --for=jsonpath='{.status.phase}'=Succeeded --timeout=60s "$@" >/dev/null; }
 
-cp rofs-audit "$dir"
-printf 'FROM scratch\nCOPY rofs-audit /\nENTRYPOINT ["/rofs-audit"]\n' >"$dir/Dockerfile"
 boot=
 if [ -d /boot ]; then boot="extraMounts: [{hostPath: /boot, containerPath: /boot, readOnly: true}]"; fi
-docker build -q --provenance=false -t rofs-audit:local "$dir" &
-kind create cluster --name $name --kubeconfig "$dir/config" --wait 120s --config - <<END
+docker build -q --provenance=false -t rofs-audit:local -f examples/Dockerfile .
+kind create cluster --name $name --kubeconfig "$dir/config" --config - <<END
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
@@ -31,22 +29,22 @@ containerdConfigPatches:
         BinaryName = "/usr/bin/crun"
         SystemdCgroup = true
 END
-wait
-kind load docker-image rofs-audit:local --name $name
+kind load docker-image rofs-audit:local --name $name &
 docker exec $node sh -ec 'apt-get -qq update; apt-get -qq install -y crun dbus; systemctl start dbus' >/dev/null 2>&1
+wait $!
+k wait --for=condition=Ready node --all --timeout=120s
 
 manifest daemonset | k apply -f -
 k rollout status daemonset/rofs-audit --timeout=60s
 k logs -f daemonset/rofs-audit >"$dir/daemon.txt" 2>&1 &
-k apply -f - <.github/kind-pods.yaml
-pods=$(sed -n 's/^metadata: {name: \(.*-.*\)}/\1/p' .github/kind-pods.yaml)
-succeeded $(printf 'pod/%s ' $pods) || { k get pods; k get events | grep Warning; exit 1; }
+pods=$(k apply -o name -f - <.github/kind-pods.yaml | grep ^pod/)
+succeeded $pods || { k get pods; k get events | grep Warning; exit 1; }
 k delete daemonset/rofs-audit
 wait
 cat "$dir/daemon.txt"
 
 failed=0
-for pod in $pods; do
+for pod in ${pods//pod\//}; do
   case $pod in
   clean-*) if grep " $pod " "$dir/daemon.txt"; then echo "FAIL: $pod wrote nothing"; failed=1; fi ;;
   *) grep -q " $pod .*/found " "$dir/daemon.txt" || { echo "FAIL: $pod was missed"; failed=1; } ;;
