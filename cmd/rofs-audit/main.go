@@ -243,6 +243,9 @@ func collect(ctx context.Context, p *probe.Probe, rep *report.Report) error {
 	if err := p.Drain(rep.Add); err != nil {
 		return err
 	}
+	if ctx.Err() == nil {
+		return errors.New("events were not read until the end of the audit")
+	}
 	return <-stopErr
 }
 

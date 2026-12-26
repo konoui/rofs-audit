@@ -11,9 +11,10 @@ docker pull -q alpine
 audit() {
   local expected=$1 code=0
   shift
+  rm -f log.txt # the loop below must not read the previous one
   "${rofs_audit[@]}" run --duration 10s >report.txt 2>log.txt &
   local pid=$!
-  until grep -q Auditing log.txt; do
+  until grep -qs Auditing log.txt; do
     kill -0 "$pid" 2>/dev/null || { cat log.txt; return 1; }
     sleep 0.2
   done
