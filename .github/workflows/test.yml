@@ -63,3 +63,8 @@ jobs:
       - name: Audit a pod from a sidecar
         if: ${{ !cancelled() }}
         run: .github/audit-sidecar.sh -v /boot:/boot:ro
+      - name: Audit Kubernetes pods
+        if: ${{ !cancelled() }}
+        run: |
+          go install sigs.k8s.io/kind@v0.33.0
+          .github/audit-kubernetes.sh

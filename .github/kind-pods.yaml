@@ -1,0 +1,125 @@
+# Pods for audit-kubernetes.sh. Those named clean-* write nothing to their root
+# filesystem; the others create /srv/found, some of them from another root.
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata: {name: crun}
+handler: crun
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: clean-runc}
+spec:
+  restartPolicy: Never
+  containers: [{name: app, image: alpine, command: ["true"]}]
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: clean-crun}
+spec:
+  runtimeClassName: crun
+  restartPolicy: Never
+  containers: [{name: app, image: alpine, command: ["true"]}]
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: clean-hostpid}
+spec:
+  hostPID: true
+  restartPolicy: Never
+  containers: [{name: app, image: alpine, command: ["true"]}]
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: write-runc}
+spec:
+  restartPolicy: Never
+  containers: [{name: app, image: alpine, command: [mkdir, /srv/found]}]
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: write-crun}
+spec:
+  runtimeClassName: crun
+  restartPolicy: Never
+  containers: [{name: app, image: alpine, command: [mkdir, /srv/found]}]
+---
+# chroot to a volume, in a new mount and PID namespace, with a name like runc's
+apiVersion: v1
+kind: Pod
+metadata: {name: write-volume}
+spec:
+  restartPolicy: Never
+  containers:
+    - name: app
+      image: alpine
+      securityContext: {capabilities: {add: [SYS_ADMIN]}, appArmorProfile: {type: Unconfined}}
+      volumeMounts: [{name: root, mountPath: /root2}]
+      command:
+        - unshare
+        - -mpf
+        - sh
+        - -ec
+        - |
+          cd /root2
+          mkdir bin lib srv
+          cp /bin/busybox bin
+          cp /lib/ld-musl* lib
+          printf '#!/bin/busybox sh\n: >/srv/found\n' >'runc:[x'
+          chmod +x 'runc:[x'
+          mount --bind /srv srv
+          chroot . '/runc:[x'
+  volumes: [{name: root, emptyDir: {}}]
+---
+# a container of its own: another root, cgroup and mount namespace
+apiVersion: v1
+kind: Pod
+metadata: {name: write-nested}
+spec:
+  restartPolicy: Never
+  containers:
+    - name: app
+      image: alpine
+      securityContext: {privileged: true}
+      command:
+        - unshare
+        - -m
+        - sh
+        - -ec
+        - |
+          mount -t tmpfs t /mnt
+          cd /mnt
+          mkdir bin lib srv old
+          cp /bin/busybox bin
+          cp /lib/ld-musl* lib
+          mount --bind /srv srv
+          mkdir /sys/fs/cgroup/inner
+          pivot_root . old
+          exec /bin/busybox chroot . /bin/busybox sh -ec '
+            /bin/busybox sh -ec "echo 0 >/old/sys/fs/cgroup/inner/cgroup.procs; exec /bin/busybox unshare -m /bin/busybox mkdir /srv/found"
+            /bin/busybox true'
+---
+# chroot to the host's root directory
+apiVersion: v1
+kind: Pod
+metadata: {name: write-host}
+spec:
+  restartPolicy: Never
+  containers:
+    - name: app
+      image: alpine
+      volumeMounts: [{name: host, mountPath: /host}]
+      command: [sh, -ec, "exec 3</srv; chroot /host mkdir /proc/self/fd/3/found"]
+  volumes: [{name: host, hostPath: {path: /}}]
+---
+# the host's mount namespace
+apiVersion: v1
+kind: Pod
+metadata: {name: write-nsenter}
+spec:
+  hostPID: true
+  restartPolicy: Never
+  containers:
+    - name: app
+      image: alpine
+      securityContext: {privileged: true}
+      command: [sh, -ec, "exec 3</srv; nsenter -t 1 -m mkdir /proc/self/fd/3/found"]

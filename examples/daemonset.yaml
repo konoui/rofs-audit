@@ -1,0 +1,27 @@
+# Audits every container on each node. The report is printed when it stops:
+#   kubectl logs -f <pod>             (in another terminal)
+#   kubectl delete -f daemonset.yaml
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: rofs-audit
+spec:
+  selector:
+    matchLabels: {app: rofs-audit}
+  template:
+    metadata:
+      labels: {app: rofs-audit}
+    spec:
+      containers:
+        - name: rofs-audit
+          image: rofs-audit:local # your image
+          args: [run]
+          securityContext:
+            capabilities: {drop: [ALL], add: [BPF, PERFMON]}
+          startupProbe: # ready once the audit is running
+            exec: {command: [/rofs-audit, ready]}
+            periodSeconds: 1
+            failureThreshold: 30
+          # Needed if the nodes have no /proc/config.gz:
+          # volumeMounts: [{name: boot, mountPath: /boot, readOnly: true}]
+      # volumes: [{name: boot, hostPath: {path: /boot}}]

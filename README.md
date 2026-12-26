@@ -106,6 +106,24 @@ first: `rofs-audit ready` exits with 0 once the audit is running, for use in a
 startup probe or health check. Access to the host's PID or cgroup namespace is not
 needed.
 
+### Running in Kubernetes
+
+Build an image from the binary and set its name in one of the examples:
+
+```dockerfile
+FROM scratch
+COPY rofs-audit /
+ENTRYPOINT ["/rofs-audit"]
+```
+
+- [examples/daemonset.yaml](examples/daemonset.yaml) audits every container on each
+  node.
+- [examples/sidecar.yaml](examples/sidecar.yaml) audits a single pod. It needs
+  Kubernetes 1.29 or later.
+
+The report is printed when rofs-audit stops, and deleted together with its pod.
+Before deleting the pod, follow its log with `kubectl logs -f`.
+
 ### Reading the report
 
 Repeated operations are combined into one line. `PID` is the host PID of the first

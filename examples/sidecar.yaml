@@ -1,0 +1,27 @@
+# Audits a single pod. rofs-audit is the first init container and keeps running, so
+# it also sees the init containers after it. Read the report when the pod is done:
+#   kubectl logs app -c rofs-audit
+apiVersion: v1
+kind: Pod
+metadata:
+  name: app
+spec:
+  restartPolicy: Never
+  initContainers:
+    - name: rofs-audit
+      image: rofs-audit:local # your image
+      args: [run, --sidecar]
+      restartPolicy: Always
+      securityContext:
+        capabilities: {drop: [ALL], add: [BPF, PERFMON]}
+      startupProbe: # the next container starts once the audit is running
+        exec: {command: [/rofs-audit, ready]}
+        periodSeconds: 1
+        failureThreshold: 30
+      # Needed if the nodes have no /proc/config.gz:
+      # volumeMounts: [{name: boot, mountPath: /boot, readOnly: true}]
+  containers:
+    - name: app # your application
+      image: alpine
+      command: ["true"]
+  # volumes: [{name: boot, hostPath: {path: /boot}}]
