@@ -241,24 +241,25 @@ static __always_inline void describe(struct event *e, struct task_struct *task, 
 static __always_inline void name_cgroup(struct event *e, struct task_struct *task)
 {
 	struct cgroup *c = BPF_CORE_READ(task, cgroups, dfl_cgrp);
+	int level = BPF_CORE_READ(c, level);
 
 	e->cgroup_names = 0;
-	e->cgroup_truncated = 1;
-	for (int i = 0; i < MAX_CGROUPS; i++) {
+	e->cgroup_truncated = 1; // the operation is reported if this stays 1
+	// Linux 5.15 rejects a loop that starts right after a function call.
+	#pragma clang loop unroll(full)
+	for (int i = 0; i <= MAX_CGROUPS; i++) {
 		if (!c)
 			return;
 		struct cgroup *parent = BPF_CORE_READ(c, self.parent, cgroup);
-		if (!parent) {
-			e->cgroup_truncated = 0;
+		if (!parent)
+			e->cgroup_truncated = i != level;
+		if (!parent || i == MAX_CGROUPS)
 			return;
-		}
-		if (bpf_probe_read_kernel_str(e->cgroup_name[i], CGROUP_NAME_LEN, BPF_CORE_READ(c, kn, name)) < 0)
-			return;
+		if (bpf_probe_read_kernel_str(e->cgroup_name[i], CGROUP_NAME_LEN, BPF_CORE_READ(c, kn, name)) <= 1)
+			return; // unreadable or empty
 		e->cgroup_names = i + 1;
 		c = parent;
 	}
-	if (c && !BPF_CORE_READ(c, self.parent))
-		e->cgroup_truncated = 0;
 }
 
 // The next two are run from user space before the audit starts.

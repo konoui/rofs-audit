@@ -34,7 +34,8 @@ VIOLATIONS: the operations above need a writable volume or a change before the r
 - cgroup v2, to tell containers from the container runtime
 - Root privileges
 
-If the kernel lacks a required feature, rofs-audit exits with an error.
+If the kernel lacks a required feature, rofs-audit exits with an error. On versions
+after 7.3 it prints a warning, because it could miss operations that are new there.
 
 It is tested with Docker (runc) on Ubuntu 24.04, on x86-64 and arm64. Without a
 container runtime, it was also tested on Linux 5.15, 6.1, 6.8 and 6.12. Other
@@ -157,7 +158,8 @@ record one that a read-only root filesystem refuses, the audit does not start.
 ## Development
 
 The unit tests need Linux: `go test ./...`. To test the eBPF programs against the
-running kernel, use `sudo ./rofs-audit check`.
+running kernel, use `sudo ./rofs-audit check`. `.github/check-oldest-kernel.sh` does
+the same on Linux 5.15 in a virtual machine.
 
 After changing `bpf/audit.bpf.c`, run `bpf/build.sh` and commit the new
 `internal/probe/audit_*.o`. It needs Docker and builds the same files on every

@@ -172,10 +172,11 @@ var ops = []op{
 	{"uring_rename", true, func(d string) error { return uring.Rename(filepath.Join(d, "uring1"), filepath.Join(d, "uring2")) }},
 	{"uring_unlink", true, func(d string) error { return uring.Unlink(filepath.Join(d, "uring3")) }},
 	{"uring_setxattr", true, func(d string) error { return uring.Setxattr(file(d), xattrs+"c", "1") }},
+	{"uring_fsetxattr", true, onFD(func(fd int) error { return uring.Fsetxattr(fd, xattrs+"d", "1") })},
 	{"access_w", true, func(d string) error { return unix.Access(file(d), unix.W_OK) }},
 	{"access_w_dir", true, func(d string) error { return unix.Access(d, unix.W_OK) }},
 	{"access_r", false, func(d string) error { return unix.Access(file(d), unix.R_OK) }},
-	{bindMount, true, func(d string) error { return unix.Mkdir(filepath.Join(d, "..", "bind", "newdir"), 0o755) }},
+	{bindMount, true, func(d string) error { return unix.Mkdir(filepath.Join(d, "bind", "newdir"), 0o755) }},
 }
 
 // prepare creates the files that ops expect in dir.

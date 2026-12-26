@@ -32,6 +32,9 @@ jobs:
       - run: CGO_ENABLED=0 go build ./tools/uringmkdir
       - name: Self-test on the host
         run: sudo ./rofs-audit check
+      - name: Self-test on Linux 5.15
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}
+        run: .github/check-oldest-kernel.sh
       - name: Self-test in a container
         if: ${{ !cancelled() }}
         run: docker compose run --rm -T -v /boot:/boot:ro check

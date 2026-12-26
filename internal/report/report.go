@@ -69,7 +69,7 @@ func (r *Report) Add(e probe.Event) {
 		r.matched[c.name] = true
 		r.saw = r.saw || c.id != ""
 	}
-	if isRuntimeSetup(e) || c.host && !e.ContainerRoot {
+	if Ignored(e) {
 		r.ignored++
 		return
 	}
@@ -84,6 +84,12 @@ func (r *Report) Add(e probe.Event) {
 	if !slices.Contains(g.ids, e.ID) {
 		g.ids = append(g.ids, e.ID)
 	}
+}
+
+// Ignored reports whether e is left out of the violations, because the container
+// runtime or another process outside of containers did it.
+func Ignored(e probe.Event) bool {
+	return isRuntimeSetup(e) || containerOf(e).host && !e.ContainerRoot
 }
 
 func containerOf(e probe.Event) container {

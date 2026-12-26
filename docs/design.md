@@ -36,12 +36,12 @@ reported, because an application may tolerate one error and not the other.
 The table comes from a search of the kernel source. `tools/kernelcheck` repeats
 the search and fails if it finds a place that is not in
 [reviewed.txt](../tools/kernelcheck/reviewed.txt), or if a hooked function has
-other arguments, is called from its own file or has moved to the other side of
-the check:
+other arguments or is called from its own file. It also fails if the source of a
+function has changed in which a check and a hook follow each other:
 
 ```sh
 git clone --depth 1 --filter=blob:none --sparse -b v6.18 https://github.com/torvalds/linux
-git -C linux sparse-checkout set fs include ipc kernel mm security block init io_uring lib net virt
+git -C linux sparse-checkout set fs include ipc kernel mm security block init io_uring lib net rust virt
 go run ./tools/kernelcheck linux
 ```
 
@@ -56,6 +56,10 @@ The tool finds changes, it does not judge them: a new place has to be read and
 added to the list with a reason. It cannot see a check that uses none of the
 names it searches for. For the kernel of a distribution, run it on that
 distribution's source.
+
+`check` and `run` print a warning on versions that are newer than the last one
+reviewed, which is set in `cmd/rofs-audit/kernel.go`. The self-test cannot replace
+the review, because it only knows the operations that existed when it was written.
 
 ### 2. No call bypasses a hook
 
@@ -105,14 +109,17 @@ prove the claim, but a single missed operation disproves it for that kernel, and
 audit stops. There are two variants:
 
 - The **full** test runs each operation on a read-only overlayfs, to learn what the
-  kernel does, and on a writable one with the audit attached. It has to mount both,
-  which needs `CAP_SYS_ADMIN`.
+  kernel does, and on a writable one with the audit attached. It has to mount both
+  and make them its root, which needs `CAP_SYS_ADMIN` and `CAP_SYS_CHROOT`.
 - The **light** test only runs the operations on the writable root filesystem of its
   own container. Which of them a read-only mount refuses comes from a list.
 
-`run` uses the light test if its temporary directory or `/` is on a writable
-overlayfs, as in most containers, and the full test otherwise. `check` always uses
-the full test and also compares the list with the kernel.
+`run` uses the light test if `/` is a writable overlayfs, as in most containers, and
+the full test otherwise. `check` always uses the full test and also compares the
+list with the kernel.
+
+An operation only passes if the report would include it, too. An event that is
+recorded but mistaken for one of the container runtime counts as missed.
 
 The operations cover the callers of the hooks that an application can reach.
 Operations that the kernel or seccomp does not offer, such as io_uring with Docker's

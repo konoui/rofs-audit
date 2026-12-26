@@ -27,6 +27,7 @@ const (
 	opMkdirat   = 37
 	opSymlinkat = 38
 	opLinkat    = 39
+	opFsetxattr = 41
 	opSetxattr  = 42
 
 	sqeAsync    = 1 << 4 // always use a kernel thread
@@ -95,7 +96,16 @@ func Link(from, to string) error {
 
 // Setxattr needs Linux 5.19.
 func Setxattr(path, name, value string) error {
-	err := do(request{op: opSetxattr, addr: cstr(name), addr2: cstr(value), addr3: cstr(path), len: uint32(len(value))})
+	return setxattr(request{op: opSetxattr, addr: cstr(name), addr2: cstr(value), addr3: cstr(path), len: uint32(len(value))})
+}
+
+// Fsetxattr needs Linux 5.19.
+func Fsetxattr(fd int, name, value string) error {
+	return setxattr(request{op: opFsetxattr, fd: int32(fd), addr: cstr(name), addr2: cstr(value), len: uint32(len(value))})
+}
+
+func setxattr(r request) error {
+	err := do(r)
 	if err == unix.EINVAL {
 		return ErrUnavailable
 	}

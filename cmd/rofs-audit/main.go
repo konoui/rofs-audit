@@ -81,6 +81,7 @@ func check() int {
 		return fail(err)
 	}
 	defer p.Close()
+	warnNewKernel()
 	results, err := selftest.Run(p, true, func(probe.Event) {})
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "OPERATION\tREAD-ONLY\tWRITABLE\tRECORDED\tRESULT")
@@ -159,6 +160,7 @@ func audit(args []string) int {
 		return fail(err)
 	}
 	defer p.Close()
+	warnNewKernel()
 	const cgroups = "/sys/fs/cgroup"
 	found := cgroup.HasContainer(cgroups, opts.container)
 	rep := report.New(opts.container)

@@ -4,6 +4,9 @@
 // Each operation runs on a writable overlayfs with the audit attached. The full
 // test also runs it on a read-only one, to learn what the kernel really does.
 // The light test relies on a list instead and mounts nothing.
+//
+// In both, the overlayfs is the root filesystem of the process, as in a
+// container, so that the report has to include the operations.
 package selftest
 
 import (
@@ -25,6 +28,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/konoui/rofs-audit/internal/probe"
+	"github.com/konoui/rofs-audit/internal/report"
 	"github.com/konoui/rofs-audit/internal/uring"
 )
 
@@ -36,7 +40,7 @@ type Result struct {
 	Op       string `json:"op"`
 	ReadOnly string `json:"read_only"` // outcome on the read-only mount
 	Writable string `json:"writable"`  // outcome on the writable mount
-	Recorded bool   `json:"recorded"`
+	Recorded bool   `json:"recorded"`  // and would be reported for a container
 }
 
 // Missed reports a gap: the kernel refuses the operation, the audit is silent.
@@ -54,18 +58,26 @@ func (r Result) Unexpected() bool {
 	return !r.Skipped() && slices.ContainsFunc(ops, func(o op) bool { return o.name == r.Op && o.refused != (r.ReadOnly == "EROFS") })
 }
 
-// overlayDir returns a directory on a writable overlayfs, or "". In a container
-// this is usually the temporary directory. It must not try to write: that
-// would be recorded.
+// overlayDir returns a directory on the root filesystem if that is a writable
+// overlayfs, as in a container, or "". It must not try to write: that would be
+// recorded.
 func overlayDir() string {
-	for _, dir := range []string{os.TempDir(), "/"} {
-		var st unix.Statfs_t
-		if unix.Statfs(dir, &st) == nil && st.Type == unix.OVERLAYFS_SUPER_MAGIC && st.Flags&unix.ST_RDONLY == 0 {
-			return dir
-		}
+	var fs unix.Statfs_t
+	if unix.Statfs("/", &fs) != nil || fs.Type != unix.OVERLAYFS_SUPER_MAGIC || fs.Flags&unix.ST_RDONLY != 0 {
+		return ""
 	}
-	return ""
+	var root, tmp unix.Stat_t
+	if unix.Stat("/", &root) == nil && unix.Stat(os.TempDir(), &tmp) == nil && root.Dev == tmp.Dev {
+		return os.TempDir()
+	}
+	return "/"
 }
+
+// reported tells whether an event of the self-test is in the report. Besides
+// what the report says, the event must show that the process has the overlayfs
+// as its root: that is what tells an application from the container runtime if
+// the container is not recognized by its cgroup.
+func reported(e probe.Event) bool { return e.ContainerRoot && !report.Ignored(e) }
 
 // Run executes the self-test against a started probe. It fails if the audit
 // missed an operation that the read-only mount refused.
@@ -128,7 +140,7 @@ func Run(p *probe.Probe, full bool, other func(probe.Event)) ([]Result, error) {
 			continue
 		} else if strings.HasPrefix(name, uringMark) {
 			threads[uring.WorkerName(e.TID)] = i
-		} else {
+		} else if reported(e) {
 			recorded[i] = true
 		}
 	}
@@ -138,7 +150,7 @@ func Run(p *probe.Probe, full bool, other func(probe.Event)) ([]Result, error) {
 		}
 		if e.PID != pid {
 			other(e)
-		} else if i, ok := threads[e.Comm]; ok {
+		} else if i, ok := threads[e.Comm]; ok && reported(e) {
 			recorded[i] = true
 		}
 	}
@@ -240,24 +252,43 @@ func full(prefix string) ([]Result, error) {
 		if err != nil {
 			return nil, err
 		}
-		for i, o := range ops {
-			comm := prefix
-			if !readOnly {
-				comm += strconv.Itoa(i)
+		err = inRoot(dir, func() error {
+			for i, o := range ops {
+				comm := prefix
+				if !readOnly {
+					comm += strconv.Itoa(i)
+				}
+				got, err := runAs(comm, prefix, o, "/")
+				if err != nil {
+					return err
+				}
+				results[i].Op = o.name
+				if readOnly {
+					results[i].ReadOnly = got
+				} else {
+					results[i].Writable = got
+				}
 			}
-			got, err := runAs(comm, prefix, o, dir)
-			if err != nil {
-				return nil, err
-			}
-			results[i].Op = o.name
-			if readOnly {
-				results[i].ReadOnly = got
-			} else {
-				results[i].Writable = got
-			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
 		}
 	}
 	return results, nil
+}
+
+// inRoot calls f with dir as the root directory of this process.
+func inRoot(dir string, f func() error) error {
+	old, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(old)
+	if err := unix.Chroot(dir); err != nil {
+		return fmt.Errorf("enter the test filesystem: %w", err)
+	}
+	return errors.Join(f(), unix.Fchdir(old), unix.Chroot("."))
 }
 
 // runAs runs o while the thread has the name comm.
@@ -300,8 +331,8 @@ func runUring(comm, idle string, o op, dir string) (got string, err error) {
 
 func mountOverlay(base string, readOnly bool) (string, error) {
 	lower, upper, work := filepath.Join(base, "lower"), filepath.Join(base, "upper"), filepath.Join(base, "work")
-	merged, bind := filepath.Join(base, "merged"), filepath.Join(base, "bind")
-	for _, d := range []string{lower, upper, work, merged, bind} {
+	merged := filepath.Join(base, "merged")
+	for _, d := range []string{filepath.Join(lower, "bind"), upper, work, merged} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return "", err
 		}
@@ -318,7 +349,7 @@ func mountOverlay(base string, readOnly bool) (string, error) {
 			return "", fmt.Errorf("remount read-only: %w", err)
 		}
 	}
-	if err := unix.Mount(filepath.Join(merged, "sub"), bind, "", unix.MS_BIND, ""); err != nil {
+	if err := unix.Mount(filepath.Join(merged, "sub"), filepath.Join(merged, "bind"), "", unix.MS_BIND, ""); err != nil {
 		return "", fmt.Errorf("bind mount: %w", err)
 	}
 	return merged, nil
