@@ -1,7 +1,29 @@
 # Places in the kernel that read the read-only mount flag, return EROFS or call a
 # hook, and why the audit does not miss anything there. Checked by kernelcheck.
 #
-# file, function, symbol. "-" stands for macros.
+# file, function, symbol
+# file, "-", line of code outside of functions
+
+# The functions in which the order of checks and hooks matters. In all of these
+# versions, whatever fails before the hook also fails without the read-only flag,
+# except for the check itself.
+fs/open.c do_dentry_open source:172294b9
+fs/open.c do_dentry_open source:e6095d4a
+fs/open.c do_dentry_open source:a64925e7
+fs/open.c do_dentry_open source:fd42267e
+fs/open.c do_dentry_open source:448440d8
+fs/open.c do_dentry_open source:f08f13eb
+fs/open.c do_faccessat source:eb819fc0
+fs/open.c do_faccessat source:5f4e51e5
+fs/open.c do_faccessat source:83fde620
+fs/namei.c inode_permission source:babd872e
+fs/namei.c inode_permission source:e8cb8e11
+fs/namei.c inode_permission source:ee293be0
+fs/namei.c inode_permission source:ada8e0e0
+fs/namespace.c mnt_want_write source:31739d62
+fs/namespace.c mnt_want_write source:73ec9fc8
+fs/namespace.c mnt_want_write_file source:748fe136
+fs/namespace.c mnt_want_write_file source:768fd5af
 
 # Hooked: mnt_want_write() and what it calls
 fs/namespace.c mnt_want_write __mnt_want_write
@@ -54,8 +76,13 @@ fs/proc_namespace.c show_mountinfo MNT_READONLY
 fs/proc_namespace.c show_vfsmnt __mnt_is_readonly
 fs/namespace.c mnt_to_attr_flags MNT_READONLY
 
+# The flag itself, and the flags that mount() can change
+include/linux/mount.h - #define MNT_READONLY 0x40
+include/linux/mount.h - MNT_READONLY = 0x40,
+include/linux/mount.h - | MNT_READONLY | MNT_NOSYMFOLLOW)
+include/linux/mount.h - | MNT_READONLY | MNT_NOSYMFOLLOW,
+
 # Mounting and remounting: out of scope
-include/linux/mount.h - MNT_READONLY
 fs/namespace.c attr_flags_to_mnt_flags MNT_READONLY
 fs/namespace.c can_change_locked_flags MNT_READONLY
 fs/namespace.c change_mount_ro_state MNT_READONLY
@@ -98,8 +125,27 @@ kernel/acct.c acct_on mnt_get_write_access
 # NFS server: out of scope
 fs/nfsd/vfs.c nfsd_permission __mnt_is_readonly
 
+# Disk quotas, which overlayfs does not have
+fs/quota/dquot.c vfs_setup_quota_inode EROFS
+fs/quota/quota.c do_quotactl EROFS
+fs/quota/quota.c sys_quotactl_fd mnt_want_write
+
+# Network filesystems
+fs/netfs/buffered_write.c netfs_cleanup_buffered_write EROFS
+
 # Kernel parameters, unrelated to mounts
+fs/proc/proc_sysctl.c insert_header EROFS
 kernel/params.c param_set_bool_enable_only EROFS
+
+# Names of error codes
+include/trace/misc/nfs.h - { EROFS, "EROFS" }, \
+include/uapi/asm-generic/errno-base.h - #define EROFS 30
+include/xen/interface/io/xs_wire.h - XSD_ERROR(EROFS),
+lib/errname.c - E(EROFS),
+net/9p/error.c - {"Read-only file system", EROFS},
+net/9p/error.c - {"file is read only", EROFS},
+net/9p/error.c - {"read only file system", EROFS},
+rust/kernel/error.rs - declare_err!(EROFS, "Read-only file system.");
 
 # Callers of the hooks that the self-test exercises
 fs/file_attr.c ioctl_fssetxattr mnt_want_write_file
@@ -138,7 +184,9 @@ fs/xattr.c sys_fsetxattr mnt_want_write_file
 io_uring/xattr.c __io_setxattr mnt_want_write
 
 # Callers of the hooks that an application cannot reach on its root filesystem:
-# booting, the kernel's own files, message queues, the upper layer of an overlayfs
+# booting, the kernel's own files, message queues, the upper layer of an overlayfs,
+# ioctls that overlayfs does not have
+fs/crypto/policy.c fscrypt_ioctl_set_policy mnt_want_write_file
 fs/init.c init_chown mnt_want_write
 fs/namei.c __start_removing_path mnt_want_write
 fs/namei.c start_removing_path mnt_want_write
@@ -148,5 +196,6 @@ fs/open.c open_with_fake_path do_dentry_open
 fs/overlayfs/super.c ovl_get_indexdir mnt_want_write
 fs/overlayfs/super.c ovl_make_workdir mnt_want_write
 fs/overlayfs/util.c ovl_want_write mnt_want_write
+fs/verity/enable.c fsverity_ioctl_enable mnt_want_write_file
 ipc/mqueue.c do_mq_open mnt_want_write
 ipc/mqueue.c sys_mq_unlink mnt_want_write

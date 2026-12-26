@@ -8,6 +8,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	_ "embed"
 	"fmt"
 	"io/fs"
@@ -27,12 +28,16 @@ var flagReaders = regexp.MustCompile(`\b(MNT_READONLY|__mnt_is_readonly|mnt_is_r
 	`__mnt_want_write|__mnt_want_write_file|mnt_get_write_access|mnt_get_write_access_file|file_get_write_access|` +
 	`security_file_open|security_inode_permission)\b`)
 
-// genericWords are only searched in code that is not specific to another
-// filesystem: new errors, and callers of the hooks. The audit records what the
-// callers do, but each one should be in the self-test if an application can
-// reach it.
+// genericWords are searched as well, except in specific code: new errors, and
+// callers of the hooks. The audit records what the callers do, but each one
+// should be in the self-test if an application can reach it.
 var genericWords = regexp.MustCompile(`\b(EROFS|mnt_want_write|mnt_want_write_file|do_dentry_open)\b`)
-var generic = regexp.MustCompile(`^(fs/[^/]+|fs/overlayfs/.+|(mm|kernel|ipc|io_uring|security|net/unix)/.+)$`)
+
+// specific is code of drivers, of file servers and of single filesystems other
+// than overlayfs. A directory that is missing here is searched.
+var specific = regexp.MustCompile(`^(drivers|fs/(afs|bcachefs|btrfs|cachefiles|ceph|cifs|efs|erofs|exfat|ext2|ext4|` +
+	`f2fs|fat|gfs2|hpfs|isofs|jbd2|jffs2|jfs|lockd|nfs|nfs_common|nfsd|nilfs2|ntfs|ntfs3|ocfs2|orangefs|reiserfs|smb|` +
+	`ubifs|ufs|vboxsf|xfs|zonefs))/`)
 
 // hints quickly rule out files: each word above contains one of them.
 var hints = [][]byte{
@@ -49,19 +54,29 @@ var hooks = []struct{ file, name, args string }{
 	{"security/security.c", "security_inode_permission", "struct inode *inode, int mask"},
 }
 
-// orders lists calls that must follow each other in a function, because the
-// hook is placed before or after the check.
-var orders = []struct{ file, function, first, second string }{
-	{"fs/open.c", "do_dentry_open", `(__mnt_want_write|file_get_write_access)\(`, `security_file_open\(`},
-	{"fs/open.c", "do_faccessat", `inode_permission\(`, `__mnt_is_readonly\(`},
-	{"fs/namei.c", "inode_permission", `do_inode_permission\(`, `security_inode_permission\(`},
-	{"fs/namespace.c", "mnt_want_write", `sb_start_write\(`, `(__mnt_want_write|mnt_get_write_access)\(`},
-	{"fs/namespace.c", "mnt_want_write_file", `sb_start_write\(`, `(__mnt_want_write_file|mnt_get_write_access_file)\(`},
+// pinned lists the functions in which it matters how checks and hooks follow
+// each other. Any change up to and including last has to be reviewed.
+var pinned = []struct{ file, name, last string }{
+	{"fs/open.c", "do_dentry_open", "security_file_open("},
+	{"fs/open.c", "do_faccessat", "__mnt_is_readonly("},
+	{"fs/namei.c", "inode_permission", "security_inode_permission("},
+	{"fs/namespace.c", "mnt_want_write", "return"},
+	{"fs/namespace.c", "mnt_want_write_file", "return"},
 }
+
+// fingerprint identifies the source of a function up to and including last.
+func fingerprint(body, last string) string {
+	if before, _, ok := strings.Cut(body, last); ok {
+		body = before + last
+	}
+	return fmt.Sprintf("source:%.4x", sha256.Sum256([]byte(oneLine(body))))
+}
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // Without these the result would say nothing. The others are only reported.
 var required = []string{"fs", "include", "ipc", "kernel", "mm", "security"}
-var optional = []string{"block", "drivers", "init", "io_uring", "lib", "net", "virt"}
+var optional = []string{"block", "drivers", "init", "io_uring", "lib", "net", "rust", "virt"}
 
 func main() {
 	if len(os.Args) < 2 {
@@ -104,18 +119,23 @@ func check(root, list string) (problems, missing []string, err error) {
 	}
 	reviewed := map[string]bool{}
 	for line := range strings.Lines(list) {
-		if f := strings.Fields(line); len(f) >= 3 && f[0] != "#" {
-			reviewed[strings.Join(f[:3], " ")] = true
+		if !strings.HasPrefix(line, "#") {
+			reviewed[oneLine(line)] = true
 		}
 	}
-	functions := map[string]function{} // "file name" -> definition, for hooks and orders
-	seen := map[string]bool{}
+	functions := map[string]function{} // "file name" -> definition, for hooks and pinned
+	expect := func(key string) {
+		if !reviewed[key] {
+			problems = append(problems, "not reviewed: "+key)
+		}
+		reviewed[key] = true // report it once
+	}
 	for _, d := range slices.Concat(required, optional) {
 		if slices.Contains(missing, d) {
 			continue
 		}
 		err := filepath.WalkDir(filepath.Join(root, d), func(path string, e fs.DirEntry, err error) error {
-			if err != nil || !e.Type().IsRegular() || !strings.HasSuffix(path, ".c") && !strings.HasSuffix(path, ".h") {
+			if err != nil || !e.Type().IsRegular() || !slices.Contains([]string{".c", ".h", ".rs"}, filepath.Ext(path)) {
 				return err
 			}
 			src, err := os.ReadFile(path)
@@ -131,20 +151,25 @@ func check(root, list string) (problems, missing []string, err error) {
 			if !needed && !slices.ContainsFunc(hints, func(h []byte) bool { return bytes.Contains(src, h) }) {
 				return nil
 			}
-			for _, f := range parse(string(src)) {
+			words := func(s string) []string {
+				found := flagReaders.FindAllString(s, -1)
+				if !specific.MatchString(rel) {
+					found = append(found, genericWords.FindAllString(s, -1)...)
+				}
+				return found
+			}
+			inside, outside := parse(string(src))
+			for _, line := range outside {
+				if len(words(declared.ReplaceAllString(line, ""))) > 0 {
+					expect(rel + " - " + oneLine(line))
+				}
+			}
+			for _, f := range inside {
 				if needed {
 					functions[rel+" "+f.name] = f
 				}
-				words := flagReaders.FindAllString(f.body, -1)
-				if generic.MatchString(rel) {
-					words = append(words, genericWords.FindAllString(f.body, -1)...)
-				}
-				for _, w := range words {
-					k := rel + " " + f.name + " " + w
-					if !reviewed[k] && !seen[k] {
-						problems = append(problems, "not reviewed: "+k)
-					}
-					seen[k] = true
+				for _, w := range words(f.body) {
+					expect(rel + " " + f.name + " " + w)
 				}
 				// A caller in the same file could contain a copy of the hook.
 				for _, h := range hooks {
@@ -167,11 +192,11 @@ func check(root, list string) (problems, missing []string, err error) {
 			problems = append(problems, fmt.Sprintf("%s: the arguments of %s are (%s), expected (%s)", h.file, h.name, f.args, h.args))
 		}
 	}
-	for _, o := range orders {
-		body := functions[o.file+" "+o.function].body
-		a, b := regexp.MustCompile(o.first).FindStringIndex(body), regexp.MustCompile(o.second).FindStringIndex(body)
-		if a == nil || b == nil || a[0] > b[0] {
-			problems = append(problems, fmt.Sprintf("%s: %s does not call %s and then %s", o.file, o.function, o.first, o.second))
+	for _, p := range pinned {
+		if f, ok := functions[p.file+" "+p.name]; !ok {
+			problems = append(problems, fmt.Sprintf("%s: %s does not exist", p.file, p.name))
+		} else {
+			expect(p.file + " " + p.name + " " + fingerprint(f.body, p.last))
 		}
 	}
 	return problems, missing, nil
@@ -182,47 +207,52 @@ type function struct{ name, args, body string }
 var (
 	comments   = regexp.MustCompile(`(?s)/\*.*?\*/|//[^\n]*`)
 	definition = regexp.MustCompile(`(?s)\b(\w+)\(([^{}]*)\)[^(){};]*$`)
+	// declared matches the names of the functions that this tool searches for
+	// where they are declared, defined or exported.
+	declared = regexp.MustCompile(`\b(int|bool)\s+\w+\(|^(EXPORT_SYMBOL\w*|BTF_ID)\(.*`)
 )
 
-// parse splits C source into functions. It relies on the kernel's coding
-// style: the braces around a function body are alone in the first column.
-// Code outside of functions is ignored, except macros, which count as "-".
-func parse(src string) []function {
-	src = comments.ReplaceAllString(src, "")
-	var out []function
-	var head, macros strings.Builder
+// parse splits C source into functions and the lines outside of them. It relies
+// on the kernel's coding style: the braces around a function body are in the
+// first column. Everything that looks different counts as outside.
+func parse(src string) (inside []function, outside []string) {
+	var head, body strings.Builder
 	var cur *function
-	var body strings.Builder
 	macro := false
-	for line := range strings.Lines(src) {
+	for line := range strings.Lines(comments.ReplaceAllString(src, "")) {
 		switch {
-		case cur != nil:
-			if strings.HasPrefix(line, "}") {
-				cur.body = body.String()
-				out = append(out, *cur)
-				cur = nil
-				head.Reset()
-				continue
+		case cur != nil && strings.HasPrefix(line, "}"):
+			cur.body = body.String()
+			if cur.name == "" {
+				outside = slices.AppendSeq(outside, strings.Lines(cur.body))
+			} else {
+				inside = append(inside, *cur)
 			}
-			body.WriteString(line)
-		case macro || strings.HasPrefix(line, "#"):
-			macros.WriteString(line)
-			macro = strings.HasSuffix(strings.TrimRight(line, "\n"), "\\")
-		case strings.HasPrefix(line, "{"):
-			cur = &function{name: "-"}
+			cur = nil
+			head.Reset()
 			body.Reset()
+		case cur != nil:
+			body.WriteString(line)
+		case strings.HasPrefix(line, "{"):
+			cur = &function{}
+			body.WriteString(line[1:])
 			if m := definition.FindStringSubmatch(head.String()); m != nil {
-				cur.name, cur.args = m[1], strings.Join(strings.Fields(m[2]), " ")
+				cur.name, cur.args = m[1], oneLine(m[2])
 				if strings.HasPrefix(cur.name, "SYSCALL_DEFINE") {
 					name, _, _ := strings.Cut(cur.args, ",")
 					cur.name = "sys_" + name
 				}
 			}
-		case strings.HasPrefix(line, "}") || strings.HasSuffix(strings.TrimSpace(line), ";") && !strings.HasPrefix(line, "\t"):
-			head.Reset()
 		default:
-			head.WriteString(line)
+			outside = append(outside, line)
+			if macro || strings.HasPrefix(line, "#") {
+				macro = strings.HasSuffix(strings.TrimRight(line, "\n"), "\\")
+			} else if strings.HasPrefix(line, "}") || strings.HasSuffix(strings.TrimSpace(line), ";") && !strings.HasPrefix(line, "\t") {
+				head.Reset()
+			} else {
+				head.WriteString(line)
+			}
 		}
 	}
-	return append(out, function{name: "-", body: macros.String()})
+	return inside, slices.AppendSeq(outside, strings.Lines(body.String()))
 }

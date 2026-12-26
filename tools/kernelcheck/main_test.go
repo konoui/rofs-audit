@@ -58,6 +58,7 @@ int security_inode_permission(struct inode *inode,
 {
 	return 0;
 }
+EXPORT_SYMBOL(security_inode_permission);
 `,
 		"include/x.h": "", "ipc/x.c": "", "kernel/x.c": "", "mm/x.c": "",
 	}
@@ -75,7 +76,16 @@ func problems(t *testing.T, files map[string]string) string {
 			t.Fatal(err)
 		}
 	}
-	found, _, err := check(root, reviewedList)
+	list := reviewedList
+	for _, p := range pinned {
+		functions, _ := parse(tree()[p.file])
+		for _, f := range functions {
+			if f.name == p.name {
+				list += p.file + " " + p.name + " " + fingerprint(f.body, p.last) + "\n"
+			}
+		}
+	}
+	found, _, err := check(root, list)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,14 +99,26 @@ func TestExpectedTreePasses(t *testing.T) {
 }
 
 func TestChangesAreFound(t *testing.T) {
+	const function = "int new_call(void)\n{\n\tif (%)\n\t\treturn 1;\n}\n"
+	body := func(condition string) string { return strings.Replace(function, "%", condition, 1) }
 	for _, c := range []struct{ name, file, old, new, want string }{
-		{"new reader", "mm/x.c", "", "int new_call(void)\n{\n\tif (__mnt_is_readonly(m))\n\t\treturn 1;\n}\n", "not reviewed: mm/x.c new_call __mnt_is_readonly"},
-		{"new reader in a macro", "include/x.h", "", "#define RO(m) \\\n\t(m->mnt_flags & MNT_READONLY)\n", "not reviewed: include/x.h - MNT_READONLY"},
+		{"new reader", "mm/x.c", "", body("__mnt_is_readonly(m)"), "not reviewed: mm/x.c new_call __mnt_is_readonly"},
 		{"new error", "kernel/x.c", "", "int new_call(void)\n{\n\treturn -EROFS;\n}\n", "not reviewed: kernel/x.c new_call EROFS"},
-		{"new argument", "security/security.c", "(struct inode *inode,", "(struct mnt_idmap *idmap, struct inode *inode,", "the arguments of security_inode_permission"},
 		{"new caller of a hook", "kernel/x.c", "", "SYSCALL_DEFINE2(new_call, int, a, int, b)\n{\n\treturn mnt_want_write(m);\n}\n", "not reviewed: kernel/x.c sys_new_call mnt_want_write"},
+		{"new caller in a shared directory of fs", "fs/crypto/x.c", "", body("mnt_want_write_file(f)"), "not reviewed: fs/crypto/x.c new_call mnt_want_write_file"},
+		{"new error in a new directory of fs", "fs/new/x.c", "", "int new_call(void)\n{\n\treturn -EROFS;\n}\n", "not reviewed: fs/new/x.c new_call EROFS"},
+		{"new error in a header", "include/x.h", "", "static inline int new_call(void)\n{\n\treturn -EROFS;\n}\n", "not reviewed: include/x.h new_call EROFS"},
+		{"new caller in the network code", "net/core/x.c", "", body("mnt_want_write(m)"), "not reviewed: net/core/x.c new_call mnt_want_write"},
+		{"flag in a single filesystem", "fs/ext4/x.c", "", body("m->mnt_flags & MNT_READONLY"), "not reviewed: fs/ext4/x.c new_call MNT_READONLY"},
+		{"function in one line", "include/linux/mount.h", "", "static inline bool ro(struct vfsmount *m) { return m->mnt_flags & MNT_READONLY; }\n", "not reviewed: include/linux/mount.h - static inline bool ro("},
+		{"brace at the end of the line", "mm/x.c", "", "int new_call(void) {\n\treturn mnt_want_write(m);\n}\n", "not reviewed: mm/x.c - return mnt_want_write(m);"},
+		{"macro in a file with reviewed ones", "include/linux/mount.h", "", "#define MNT_READONLY 0x40\n#define RO(m) \\\n\t(m->mnt_flags & MNT_READONLY)\n", "not reviewed: include/linux/mount.h - (m->mnt_flags & MNT_READONLY)"},
+		{"class", "fs/internal.h", "", "DEFINE_CLASS(mnt_write, struct vfsmount *, mnt_put_write_access(_T),\n\t     mnt_get_write_access(m) ? NULL : m, struct vfsmount *m)\n", "not reviewed: fs/internal.h - mnt_get_write_access(m)"},
+		{"Rust", "rust/x.rs", "", "    unsafe { bindings::mnt_want_write(m) }\n", "not reviewed: rust/x.rs - unsafe"},
+		{"way around a hook", "fs/open.c", "\treturn security_file_open(f);", "\tif (new_flag)\n\t\treturn 0;\n\treturn security_file_open(f);", "not reviewed: fs/open.c do_dentry_open source:"},
+		{"hook before the check", "fs/open.c", "\terror = file_get_write_access(f);\n\treturn security_file_open(f);", "\tsecurity_file_open(f);\n\treturn file_get_write_access(f);", "not reviewed: fs/open.c do_dentry_open source:"},
+		{"new argument", "security/security.c", "(struct inode *inode,", "(struct mnt_idmap *idmap, struct inode *inode,", "the arguments of security_inode_permission"},
 		{"hook removed", "fs/namespace.c", "int mnt_want_write(", "int mnt_want_write2(", "mnt_want_write does not exist"},
-		{"hook before the check", "fs/open.c", "\terror = file_get_write_access(f);\n\treturn security_file_open(f);", "\tsecurity_file_open(f);\n\treturn file_get_write_access(f);", "do_dentry_open does not call"},
 		{"caller in the same file", "fs/namespace.c", "EXPORT_SYMBOL_GPL(mnt_want_write);", "int other(void)\n{\n\treturn mnt_want_write(m);\n}", "called in its own file, by other"},
 	} {
 		files := tree()
