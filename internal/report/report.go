@@ -89,7 +89,7 @@ func (r *Report) Add(e probe.Event) {
 // Ignored reports whether e is left out of the violations, because the container
 // runtime or another process outside of containers did it.
 func Ignored(e probe.Event) bool {
-	return isRuntimeSetup(e) || containerOf(e).host && !e.ContainerRoot
+	return e.Setup || containerOf(e).host && !e.ContainerRoot
 }
 
 func containerOf(e probe.Event) container {
@@ -102,7 +102,7 @@ func containerOf(e probe.Event) container {
 }
 
 // SawContainer reports whether anything was recorded in a container that
-// matches the filter. This includes runc starting it.
+// matches the filter. This includes the runtime starting it.
 func (r *Report) SawContainer() bool { return r.saw }
 
 // Count fills in how often each operation happened. The hooks overlap for
@@ -114,13 +114,6 @@ func (r *Report) Count(count func(probe.ID) uint64) {
 			g.count = max(g.count, count(id))
 		}
 	}
-}
-
-// isRuntimeSetup matches runc preparing a root filesystem before it enters it.
-// A container with a read-only root goes through the same steps, before the
-// remount.
-func isRuntimeSetup(e probe.Event) bool {
-	return !e.ContainerRoot && strings.HasPrefix(e.Comm, "runc:[")
 }
 
 // HasViolations reports whether anything would have failed.

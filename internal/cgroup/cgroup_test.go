@@ -55,3 +55,29 @@ func TestLevelsToPod(t *testing.T) {
 		}
 	}
 }
+
+func TestOutside(t *testing.T) {
+	id := strings.Repeat("0a", 32)
+	pod := "/kubepods.slice/pod1.slice/"
+	container := pod + "crio-" + id + ".scope"
+	for _, c := range []struct {
+		other, path string
+		want        bool
+	}{
+		{"/system.slice/containerd.service", container, true},
+		{"/system.slice/containerd.service", container + "/container", true},
+		{pod + "crio-conmon-" + id + ".scope", container, true},
+		{"/", container, true},
+		{"/docker/" + id, "/docker/" + id + "/kubepods/" + id, true}, // kind
+		{container, container, false},
+		{container, container + "/inner", false},
+		{container + "/init.scope", container + "/system.slice/x.service", false},
+		{"...", container, false},
+		{"/system.slice/containerd.service", "..." + container, false},
+		{"/system.slice/containerd.service", "/user.slice", false},
+	} {
+		if got := Outside(c.other, c.path); got != c.want {
+			t.Errorf("Outside(%q, %q) = %t", c.other, c.path, got)
+		}
+	}
+}

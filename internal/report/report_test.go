@@ -26,15 +26,15 @@ func TestFilterKeepsUnresolvedContainers(t *testing.T) {
 	}
 }
 
-func TestOnlyRuncBeforeEnteringRootIsSetup(t *testing.T) {
+func TestOnlySetupIsIgnoredInContainers(t *testing.T) {
 	r := New("")
-	r.Add(probe.Event{CgroupPath: pathA, Comm: "runc:[2:INIT]"})
+	r.Add(probe.Event{CgroupPath: pathA, Comm: "cp", Setup: true})
 	if r.HasViolations() {
-		t.Fatal("runc setup counted as a violation")
+		t.Fatal("container setup counted as a violation")
 	}
-	r.Add(probe.Event{CgroupPath: pathA, Comm: "runc:[2:INIT]", ContainerRoot: true})
+	r.Add(probe.Event{CgroupPath: pathA, Comm: "runc:[2:INIT]"})
 	if !r.HasViolations() {
-		t.Fatal("an operation inside the container was ignored")
+		t.Fatal("an operation was ignored because of its process name")
 	}
 }
 
@@ -104,7 +104,7 @@ func TestSawContainerThatOnlyStarted(t *testing.T) {
 			t.Errorf("%q: found a container without any event", filter)
 		}
 		r.Add(probe.Event{CgroupPath: "/system.slice/docker.service"})
-		r.Add(probe.Event{CgroupPath: pathA, Hostname: "h", Comm: "runc:[2:INIT]"})
+		r.Add(probe.Event{CgroupPath: pathA, Hostname: "h", Setup: true})
 		if r.SawContainer() != want {
 			t.Errorf("%q: got %t", filter, !want)
 		}

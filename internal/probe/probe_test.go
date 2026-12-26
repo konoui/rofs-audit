@@ -12,12 +12,12 @@ import (
 // in the compiled objects.
 func TestRawEventMatchesObjects(t *testing.T) {
 	fields := map[string]string{
-		"cgroup": "Cgroup", "dev": "Dev", "syscall": "Syscall", "hook": "Hook",
+		"cgroup": "Cgroup", "runtime": "Runtime", "dev": "Dev", "syscall": "Syscall", "hook": "Hook",
 		"container_root": "ContainerRoot", "components": "Components", "truncated": "Truncated",
 		"exe_components": "ExeComponents", "exe_truncated": "ExeTruncated", "pad": "_",
 		"comm": "Comm", "parent": "Parent", "arg": "Arg", "base": "Base", "exe": "Exe",
 		"first_tgid": "Tgid", "first_tid": "Tid", "id": "ID",
-		"cgroup_names": "CgroupNames", "cgroup_truncated": "CgroupTruncated", "cgroup_name": "CgroupName", "hostname": "Hostname",
+		"cgroup_path": "CgroupPath", "runtime_path": "RuntimePath", "hostname": "Hostname",
 	}
 	raw := reflect.TypeFor[rawEvent]()
 	for _, name := range []string{"audit_amd64.o", "audit_arm64.o"} {

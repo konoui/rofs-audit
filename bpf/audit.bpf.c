@@ -25,6 +25,7 @@
 #define NAME_LEN 64
 #define PATH_LEN 256
 #define MAX_CGROUPS 8
+#define MAX_PARENTS 8
 #define CGROUP_NAME_LEN 128 // a container ID has 64 characters, plus prefix and suffix
 #define MAX_SYSCALLS 512
 
@@ -35,6 +36,7 @@ struct inode { __u16 i_mode; struct super_block *i_sb; };
 struct qstr { const unsigned char *name; };
 struct dentry { struct dentry *d_parent; struct qstr d_name; struct super_block *d_sb; };
 struct vfsmount { struct super_block *mnt_sb; };
+struct mount { struct mount *mnt_parent; struct vfsmount mnt; };
 struct path { struct vfsmount *mnt; struct dentry *dentry; };
 struct file { unsigned int f_mode; struct path f_path; struct inode *f_inode; };
 struct fdtable { unsigned int max_fds; struct file **fd; };
@@ -42,12 +44,13 @@ struct files_struct { struct fdtable *fdt; };
 struct fs_struct { struct path root; struct path pwd; };
 struct mm_struct { struct file *exe_file; };
 struct cgroup_subsys_state { struct cgroup *cgroup; struct cgroup_subsys_state *parent; };
-struct kernfs_node { const char *name; };
+struct kernfs_node { const char *name; __u64 id; };
 struct cgroup { struct cgroup_subsys_state self; int level; struct kernfs_node *kn; };
 struct css_set { struct cgroup *dfl_cgrp; };
 struct new_utsname { char nodename[65]; };
 struct uts_namespace { struct new_utsname name; };
-struct nsproxy { struct uts_namespace *uts_ns; };
+struct mnt_namespace;
+struct nsproxy { struct uts_namespace *uts_ns; struct mnt_namespace *mnt_ns; };
 struct task_struct {
 	struct nsproxy *nsproxy;
 	struct css_set *cgroups;
@@ -66,10 +69,17 @@ struct pt_regs { unsigned long regs[31]; unsigned long orig_x0; int syscallno; }
 
 enum hook { HOOK_WANT_WRITE = 1, HOOK_WANT_WRITE_FILE, HOOK_OPEN_WRITE, HOOK_ACCESS, HOOK_MAX };
 
+struct cgroup_path {
+	__u32 used;      // entries in name[], deepest first, without the root
+	__u32 truncated; // name[] does not reach the root
+	char name[MAX_CGROUPS][CGROUP_NAME_LEN];
+};
+
 // Everything up to first_tgid identifies an operation: repeating it only
 // increases its counter. Read by internal/probe/probe.go.
 struct event {
 	__u64 cgroup;
+	__u64 runtime;        // cgroup of the container runtime, if the task may be preparing a container
 	__u32 dev;
 	__s32 syscall;
 	__u8 hook;
@@ -86,9 +96,7 @@ struct event {
 	char exe[MAX_COMPONENTS][NAME_LEN];  // the running executable
 	__u32 first_tgid, first_tid;
 	__u64 id[2];
-	__u32 cgroup_names;     // used entries in cgroup_name[], deepest first, without the root
-	__u32 cgroup_truncated; // cgroup_name[] was too short for the whole path
-	char cgroup_name[MAX_CGROUPS][CGROUP_NAME_LEN];
+	struct cgroup_path cgroup_path, runtime_path;
 	char hostname[72];
 };
 #define EVENT_WORDS (__builtin_offsetof(struct event, first_tgid) / 8)
@@ -238,13 +246,12 @@ static __always_inline void describe(struct event *e, struct task_struct *task, 
 
 // Read here rather than looked up by user space, which may not see the cgroups
 // of other containers, or only after they are gone.
-static __always_inline void name_cgroup(struct event *e, struct task_struct *task)
+static __always_inline void name_cgroup(struct cgroup_path *p, struct cgroup *c)
 {
-	struct cgroup *c = BPF_CORE_READ(task, cgroups, dfl_cgrp);
 	int level = BPF_CORE_READ(c, level);
 
-	e->cgroup_names = 0;
-	e->cgroup_truncated = 1; // the operation is reported if this stays 1
+	p->used = 0;
+	p->truncated = 1; // the operation is reported if this stays 1
 	// Linux 5.15 rejects a loop that starts right after a function call.
 	#pragma clang loop unroll(full)
 	for (int i = 0; i <= MAX_CGROUPS; i++) {
@@ -252,12 +259,12 @@ static __always_inline void name_cgroup(struct event *e, struct task_struct *tas
 			return;
 		struct cgroup *parent = BPF_CORE_READ(c, self.parent, cgroup);
 		if (!parent)
-			e->cgroup_truncated = i != level;
+			p->truncated = i != level;
 		if (!parent || i == MAX_CGROUPS)
 			return;
-		if (bpf_probe_read_kernel_str(e->cgroup_name[i], CGROUP_NAME_LEN, BPF_CORE_READ(c, kn, name)) <= 1)
+		if (bpf_probe_read_kernel_str(p->name[i], CGROUP_NAME_LEN, BPF_CORE_READ(c, kn, name)) <= 1)
 			return; // unreadable or empty
-		e->cgroup_names = i + 1;
+		p->used = i + 1;
 		c = parent;
 	}
 }
@@ -272,7 +279,7 @@ int own_cgroup(void *ctx)
 	struct event *e = bpf_map_lookup_elem(&own, &zero);
 	if (!e)
 		return -1;
-	name_cgroup(e, bpf_get_current_task_btf());
+	name_cgroup(&e->cgroup_path, BPF_CORE_READ(bpf_get_current_task_btf(), cgroups, dfl_cgrp));
 	return 0;
 }
 
@@ -305,6 +312,36 @@ static __always_inline void count_drop(void)
 		__sync_fetch_and_add(n, 1);
 }
 
+// Returns the cgroup of the container runtime if the task may be preparing a
+// container, otherwise 0. Such a task has its own mount namespace, but still the root
+// of the runtime, which is its first parent in another cgroup. User space also checks
+// that this cgroup is outside of the container.
+static __always_inline struct cgroup *runtime_of(struct task_struct *task)
+{
+	struct cgroup *cgroup = BPF_CORE_READ(task, cgroups, dfl_cgrp);
+	struct mnt_namespace *ns = BPF_CORE_READ(task, nsproxy, mnt_ns);
+	struct dentry *root = BPF_CORE_READ(task, fs, root.dentry);
+	struct vfsmount *mnt = BPF_CORE_READ(task, fs, root.mnt);
+	struct mount *m = (void *)mnt - bpf_core_field_offset(struct mount, mnt);
+	struct mount *top = BPF_CORE_READ(m, mnt_parent);
+
+	// The root of a mount namespace is mounted on the topmost mount, which is its
+	// own parent. A chroot to a volume is further down.
+	if (!cgroup || !ns || !root || !mnt || !top || BPF_CORE_READ(top, mnt_parent) != top)
+		return 0;
+	#pragma clang loop unroll(full)
+	for (int i = 0; i < MAX_PARENTS; i++) {
+		task = BPF_CORE_READ(task, real_parent);
+		struct cgroup *other = BPF_CORE_READ(task, cgroups, dfl_cgrp);
+		if (other == cgroup)
+			continue;
+		if (BPF_CORE_READ(task, fs, root.dentry) != root || BPF_CORE_READ(task, nsproxy, mnt_ns) == ns)
+			return 0;
+		return other;
+	}
+	return 0;
+}
+
 static __always_inline int record(struct super_block *sb, __u32 hook, struct dentry *file)
 {
 	if (out_of_scope())
@@ -323,6 +360,8 @@ static __always_inline int record(struct super_block *sb, __u32 hook, struct den
 	e->dev = BPF_CORE_READ(sb, s_dev);
 	e->hook = hook;
 	e->container_root = BPF_CORE_READ(task, fs, root.mnt, mnt_sb) == sb;
+	struct cgroup *runtime = e->container_root ? 0 : runtime_of(task);
+	e->runtime = BPF_CORE_READ(runtime, kn, id);
 	bpf_get_current_comm(e->comm, sizeof(e->comm));
 	BPF_CORE_READ_STR_INTO(&e->parent, task, real_parent, group_leader, comm);
 	walk(BPF_CORE_READ(task, mm, exe_file, f_path.dentry), e->exe, &e->exe_components, &e->exe_truncated);
@@ -352,7 +391,8 @@ static __always_inline int record(struct super_block *sb, __u32 hook, struct den
 	__u64 id = bpf_get_current_pid_tgid();
 	e->first_tgid = id >> 32;
 	e->first_tid = (__u32)id;
-	name_cgroup(e, task);
+	name_cgroup(&e->cgroup_path, BPF_CORE_READ(task, cgroups, dfl_cgrp));
+	name_cgroup(&e->runtime_path, runtime);
 	e->hostname[0] = 0;
 	BPF_CORE_READ_STR_INTO(&e->hostname, task, nsproxy, uts_ns, name.nodename);
 	if (bpf_ringbuf_output(&events, e, sizeof(*e), 0))

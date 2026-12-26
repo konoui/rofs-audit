@@ -26,12 +26,28 @@ func ContainerID(path string) string {
 // container or the parent is the root, which holds the whole host.
 func LevelsToPod(path string) (int, bool) {
 	names := strings.Split(path, "/")
+	i := innermost(names)
+	return len(names) - i, i > 0 && names[i-1] != ""
+}
+
+// Outside reports whether other is certainly not in the innermost container of
+// path. The IDs are not compared, because Podman and CRI-O also use the ID in the
+// name of a cgroup next to the container.
+func Outside(other, path string) bool {
+	names := strings.Split(path, "/")
+	i := innermost(names)
+	container := strings.Join(names[:i+1], "/") + "/"
+	return i > 0 && names[0] == "" && strings.HasPrefix(other, "/") && !strings.HasPrefix(other+"/", container)
+}
+
+// innermost returns the index of the last name with a container ID, or 0.
+func innermost(names []string) int {
 	for i := len(names) - 1; i > 0; i-- {
 		if ContainerID(names[i]) != "" {
-			return len(names) - i, names[i-1] != ""
+			return i
 		}
 	}
-	return 0, false
+	return 0
 }
 
 // HasContainer reports whether the cgroup v2 hierarchy mounted at root shows a

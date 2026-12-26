@@ -77,10 +77,16 @@ FIFOs and sockets are skipped where the kernel skips them too.
 Two groups of events are set aside and counted separately. In both, the root of
 the process is not the overlayfs that it writes to:
 
-- A process named `runc:[...`. That is runc preparing the root filesystem, which it
-  also does when the root will be read-only.
+- The container runtime or one of its hooks preparing a container, which they also do
+  when the root will be read-only. Such a process has its own mount namespace, but
+  still has the root directory of the runtime that started it, and the runtime is not
+  in the container's cgroup.
 - A process whose cgroup is known and is not a container's, such as `dockerd`
   creating `/etc/hosts`. If the cgroup cannot be determined, the event is reported.
+
+A privileged process can look like the first group and is then missed: it has to enter
+the host's mount namespace, create a new one there, and write to its container
+through a file descriptor that it opened before.
 
 The eBPF program reads the names of the cgroup and its parents when the operation
 happens. rofs-audit therefore needs no access to the host's cgroups or processes, and

@@ -27,30 +27,36 @@ const (
 	cgroupNameLen = 128
 )
 
+type rawCgroupPath struct {
+	Used      uint32
+	Truncated uint32
+	Name      [8 * cgroupNameLen]byte
+}
+
 // rawEvent mirrors struct event in bpf/audit.bpf.c. Both supported
 // architectures are little-endian, so records are copied into it as they are.
 type rawEvent struct {
-	Cgroup          uint64
-	Dev             uint32
-	Syscall         int32
-	Hook            uint8
-	ContainerRoot   uint8
-	Components      uint8
-	Truncated       uint8
-	ExeComponents   uint8
-	ExeTruncated    uint8
-	_               [2]byte
-	Comm            [16]byte
-	Parent          [16]byte
-	Arg             [256]byte
-	Base            [16 * nameLen]byte
-	Exe             [16 * nameLen]byte
-	Tgid, Tid       uint32
-	ID              ID
-	CgroupNames     uint32
-	CgroupTruncated uint32
-	CgroupName      [8 * cgroupNameLen]byte
-	Hostname        [72]byte
+	Cgroup        uint64
+	Runtime       uint64
+	Dev           uint32
+	Syscall       int32
+	Hook          uint8
+	ContainerRoot uint8
+	Components    uint8
+	Truncated     uint8
+	ExeComponents uint8
+	ExeTruncated  uint8
+	_             [2]byte
+	Comm          [16]byte
+	Parent        [16]byte
+	Arg           [256]byte
+	Base          [16 * nameLen]byte
+	Exe           [16 * nameLen]byte
+	Tgid, Tid     uint32
+	ID            ID
+	CgroupPath    rawCgroupPath
+	RuntimePath   rawCgroupPath
+	Hostname      [72]byte
 }
 
 // ID identifies an operation, however often it is repeated.
@@ -70,6 +76,7 @@ type Event struct {
 	Parent        string // process name of the parent
 	Path          string // best effort; empty when it could not be determined
 	ContainerRoot bool   // the process runs with this overlayfs as its root
+	Setup         bool   // the container runtime is preparing a container
 }
 
 // Probe is a running audit.
@@ -254,10 +261,11 @@ func decode(b []byte) (Event, error) {
 	if strings.HasPrefix(comm, "iou-") {
 		op = "io_uring" // a kernel thread, which is not in a system call
 	}
+	path := r.CgroupPath.String()
 	return Event{
 		ID:            r.ID,
 		Cgroup:        r.Cgroup,
-		CgroupPath:    cgroupPath(&r),
+		CgroupPath:    path,
 		Hostname:      unix.ByteSliceToString(r.Hostname[:]),
 		PID:           r.Tgid,
 		TID:           r.Tid,
@@ -267,6 +275,7 @@ func decode(b []byte) (Event, error) {
 		Parent:        unix.ByteSliceToString(r.Parent[:]),
 		Path:          joinPath(&r),
 		ContainerRoot: r.ContainerRoot == 1,
+		Setup:         cgroup.Outside(r.RuntimePath.String(), path),
 	}, nil
 }
 
@@ -282,8 +291,8 @@ func joinPath(r *rawEvent) string {
 	return path
 }
 
-func cgroupPath(r *rawEvent) string {
-	path := names(r.CgroupName[:], cgroupNameLen, int(r.CgroupNames), r.CgroupTruncated == 1)
+func (p *rawCgroupPath) String() string {
+	path := names(p.Name[:], cgroupNameLen, int(p.Used), p.Truncated == 1)
 	if path == "" {
 		return "/"
 	}
