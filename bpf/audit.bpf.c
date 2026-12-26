@@ -134,7 +134,7 @@ struct {
 } syscalls SEC(".maps");
 
 // If id is not 0, only tasks below this cgroup are audited.
-struct scope { __u64 id; __u32 level; };
+struct scope { __u64 id; __u32 level, pad; }; // pad: Linux 5.15 rejects uninitialized padding
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__uint(max_entries, 1);

@@ -116,12 +116,12 @@ the full test and also compares the list with the kernel.
 
 The operations cover the callers of the hooks that an application can reach.
 Operations that the kernel or seccomp does not offer, such as io_uring with Docker's
-default profile, are skipped, and `run` names them. They are still recorded if an audited container uses
-them.
+default profile, are skipped, and `run` names them. They are still recorded if an
+audited container uses them.
 
 Both notice a hook that does not fire or that misreads its arguments: disabling any
-one of the four hooks makes both fail. Only the full test notices if a kernel starts
-to refuse an operation that is not refused today, and an operation on a bind mount.
+one of the four hooks makes both fail. Only the full test covers bind mounts and
+notices if a kernel starts to refuse an operation that is not refused today.
 
 ## Known over-reporting
 
@@ -135,4 +135,5 @@ These succeed on a read-only mount but may be listed:
 
 The path is the one the application passed, combined with its working directory.
 Symbolic links are not resolved, components longer than 63 bytes are cut, and it
-is empty for `bind()` and io_uring. The operation is reported in any case.
+is empty for `bind()` and io_uring. For 32-bit programs, the name of the operation
+can be wrong, too. The operation is reported in any case.

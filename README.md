@@ -36,7 +36,8 @@ VIOLATIONS: the operations above need a writable volume or a change before the r
 
 If the kernel lacks a required feature, rofs-audit exits with an error.
 
-It is tested with Docker (runc) on Ubuntu 24.04, on x86-64 and arm64. Other
+It is tested with Docker (runc) on Ubuntu 24.04, on x86-64 and arm64. Without a
+container runtime, it was also tested on Linux 5.15, 6.1, 6.8 and 6.12. Other
 container runtimes are untested.
 
 ## Build
@@ -93,9 +94,10 @@ docker compose run --rm check
 
 If the host has no `/proc/config.gz`, add `-v /boot:/boot:ro` after `--rm`.
 
-`run` needs `CAP_BPF`, `CAP_PERFMON` and a writable root filesystem. `check` needs
-`CAP_SYS_ADMIN` because it mounts filesystems. seccomp is turned off for rofs-audit
-so that the self-test can use io_uring; the audited containers need no changes.
+`run` needs `CAP_BPF`, `CAP_PERFMON`, a writable root filesystem and at least 64 MB
+of memory. `check` needs `CAP_SYS_ADMIN` because it mounts filesystems. seccomp is
+turned off for rofs-audit so that the self-test can use io_uring; the audited
+containers need no changes.
 
 One rofs-audit per host audits all of its containers. To audit a single pod or ECS
 task, run it there as a sidecar with `--sidecar`. In both cases it has to start
@@ -107,8 +109,8 @@ needed.
 
 Repeated operations are combined into one line. `PID` is the host PID of the first
 process that performed the operation, and `PROCESS` is its thread name. In
-Kubernetes, `HOSTNAME` is usually the name of the pod. For writes
-to a file, `COUNT` is the number of times it was opened, not the number of writes.
+Kubernetes, `HOSTNAME` is usually the name of the pod. For writes to a file, `COUNT`
+is the number of times it was opened, not the number of writes.
 
 The report contains file paths and process names, but no file contents or
 command-line arguments.
