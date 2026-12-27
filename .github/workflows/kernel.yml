@@ -1,0 +1,27 @@
+# Fails if the newest Linux version, including release candidates, differs from what was
+# reviewed. .claude/skills/support-kernel-version describes what to do then. Only runs when
+# started by hand.
+name: kernel
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: |
+          url=https://github.com/torvalds/linux
+          version=$(git -c versionsort.suffix=-rc ls-remote --tags --refs --sort=-v:refname "$url" 'v*' | sed -n '1s,.*/,,p')
+          echo "Linux $version"
+          git -c advice.detachedHead=false clone -q --depth 1 --filter=blob:none --sparse -b "$version" "$url" "$RUNNER_TEMP/linux"
+          git -C "$RUNNER_TEMP/linux" sparse-checkout set fs include ipc kernel mm security block init io_uring lib net rust virt
+          go run ./tools/kernelcheck "$RUNNER_TEMP/linux"

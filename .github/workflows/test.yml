@@ -9,6 +9,23 @@ permissions:
   contents: read
 
 jobs:
+  static:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go install honnef.co/go/tools/cmd/staticcheck@v0.7.0
+      - run: GOARCH=amd64 staticcheck ./...
+      - run: GOARCH=arm64 staticcheck ./...
+      - name: Compare the eBPF objects with their source
+        timeout-minutes: 5
+        if: ${{ !cancelled() }}
+        run: |
+          bpf/build.sh
+          git diff --exit-code --stat internal/probe
   test:
     strategy:
       fail-fast: false
@@ -29,22 +46,27 @@ jobs:
       - run: go vet ./...
       - run: go test ./...
       - run: CGO_ENABLED=0 go build ./cmd/rofs-audit
-      - run: CGO_ENABLED=0 go build ./tools/uringmkdir
+      - run: CGO_ENABLED=0 go build ./test/uringmkdir
       - name: Self-test on the host
+        timeout-minutes: 2
         run: sudo ./rofs-audit check
-      - name: Self-test on Linux 5.15
+      - name: Self-test and comparison on Linux 5.15
+        timeout-minutes: 5
         if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}
-        run: .github/check-oldest-kernel.sh
+        run: test/kernel.sh ubuntu:22.04
       - name: Self-test in a container
+        timeout-minutes: 2
         if: ${{ !cancelled() }}
         run: docker compose run --rm -T -v /boot:/boot:ro check
       - name: Self-test without mounting
+        timeout-minutes: 2
         if: ${{ !cancelled() }}
         run: |
           docker compose run --rm -T -v /boot:/boot:ro rofs-audit run --duration 1s 2>&1 | tee selftest.txt
           grep -q 'Self-test passed' selftest.txt
           if grep uring_ selftest.txt; then exit 1; fi
       - name: Self-test with the default seccomp profile
+        timeout-minutes: 2
         if: ${{ !cancelled() }}
         run: |
           docker run --rm --read-only --network none --cap-drop ALL --cap-add BPF --cap-add PERFMON \
@@ -53,27 +75,37 @@ jobs:
           grep -q 'Self-test passed' selftest.txt
           grep -q 'not tested: .*uring_open' selftest.txt
       - name: Self-test on a volume
+        timeout-minutes: 2
         if: ${{ !cancelled() }}
         run: |
           docker compose run --rm -T -v /boot:/boot:ro -v /selftest rofs-audit \
             run --duration 1s --selftest-dir /selftest 2>&1 | tee selftest.txt
           grep -q 'Self-test passed' selftest.txt
-      - name: Audit containers
+      - name: Compare with a read-only root filesystem
+        timeout-minutes: 3
         if: ${{ !cancelled() }}
-        run: .github/audit-containers.sh sudo ./rofs-audit
+        run: SEED=1 test/compare.sh -v /boot:/boot:ro
+      - name: Audit containers
+        timeout-minutes: 3
+        if: ${{ !cancelled() }}
+        run: test/containers.sh sudo ./rofs-audit
       - name: Audit containers from a container
+        timeout-minutes: 3
         if: ${{ !cancelled() }}
         run: |
-          .github/audit-containers.sh \
+          test/containers.sh \
             docker compose run --rm -T -v /boot:/boot:ro rofs-audit
       - name: Audit a pod from a sidecar
+        timeout-minutes: 2
         if: ${{ !cancelled() }}
-        run: .github/audit-sidecar.sh -v /boot:/boot:ro
+        run: test/sidecar.sh -v /boot:/boot:ro
       - name: Audit containers on unusual hosts
+        timeout-minutes: 3
         if: ${{ !cancelled() }}
-        run: .github/audit-other-hosts.sh -v /boot:/boot:ro
+        run: test/other-hosts.sh -v /boot:/boot:ro
       - name: Audit Kubernetes pods
+        timeout-minutes: 5
         if: ${{ !cancelled() }}
         run: |
           go install sigs.k8s.io/kind@v0.33.0
-          .github/audit-kubernetes.sh
+          test/kubernetes.sh

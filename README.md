@@ -176,8 +176,10 @@ record one that a read-only root filesystem refuses, the audit does not start.
 ## Development
 
 The unit tests need Linux: `go test ./...`. To test the eBPF programs against the
-running kernel, use `sudo ./rofs-audit check`. `.github/check-oldest-kernel.sh` does
-the same on Linux 5.15 in a virtual machine.
+running kernel, use `sudo ./rofs-audit check`. The scripts in [test](test) need Docker
+and `./rofs-audit` for Linux; each one says at the top what it tests. The most important
+ones are `compare.sh`, which compares the report with a root filesystem that really is
+read-only, and `kernel.sh`, which does the same on another kernel in a virtual machine.
 
 After changing `bpf/audit.bpf.c`, run `bpf/build.sh` and commit the new
 `internal/probe/audit_*.o`. It needs Docker and builds the same files on every

@@ -1,4 +1,4 @@
-# Pods for audit-kubernetes.sh. Those named clean-* write nothing to their root
+# Pods for kubernetes.sh. Those named clean-* write nothing to their root
 # filesystem; the others create /srv/found, some of them from another root. write-dns
 # changes a file that containerd mounts.
 apiVersion: node.k8s.io/v1

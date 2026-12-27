@@ -3,7 +3,10 @@
 # read-only root filesystem does to them. The arguments are the command that
 # starts rofs-audit.
 set -euo pipefail
+cd "$(dirname "$0")/.."
 rofs_audit=("$@")
+dir=$(mktemp -d)
+trap 'docker rm -f busy >/dev/null 2>&1; rm -rf "$dir"' EXIT
 
 docker pull -q alpine
 docker pull -q debian:stable-slim
@@ -12,17 +15,17 @@ docker pull -q debian:stable-slim
 audit() {
   local expected=$1 code=0
   shift
-  rm -f log.txt # the loop below must not read the previous one
-  "${rofs_audit[@]}" run --duration 10s >report.txt 2>log.txt &
+  rm -f "$dir/log" # the loop below must not read the previous one
+  "${rofs_audit[@]}" run --duration 10s >"$dir/report" 2>"$dir/log" &
   local pid=$!
-  until grep -qs Auditing log.txt; do
-    kill -0 "$pid" 2>/dev/null || { cat log.txt; return 1; }
+  until grep -qs Auditing "$dir/log"; do
+    kill -0 "$pid" 2>/dev/null || { cat "$dir/log"; return 1; }
     sleep 0.2
   done
   docker run --rm "$@"
   wait "$pid" || code=$?
   echo "--- $*: exit code $code, expected $expected"
-  cat log.txt report.txt
+  cat "$dir/log" "$dir/report"
   [ "$code" = "$expected" ]
 }
 
@@ -37,18 +40,17 @@ echo "--read-only changes: $changed"
 audit 1 debian:stable-slim sh -c 'mkdir /made && echo x >/etc/written
   chmod 600 /etc/hosts; test -w /etc/hostname; truncate -c -s 0 /etc/resolv.conf'
 for path in /made /etc/written /etc/hosts /etc/hostname /etc/resolv.conf; do
-  grep -q " $path " report.txt || { echo "FAIL: $path was missed"; exit 1; }
+  grep -q " $path " "$dir/report" || { echo "FAIL: $path was missed"; exit 1; }
 done
 
 # Neither mkdir nor flock changes the root filesystem, because everything exists, and
 # app.conf is a volume. One container already runs mkdir when the audit starts, and still
 # when it ends.
 docker run -d --name busy alpine sh -c 'while :; do mkdir -p /usr/lib; usleep 5000; done' >/dev/null
-trap 'docker rm -f busy >/dev/null' EXIT
-touch app.conf
-audit 0 --tmpfs /data -v "$PWD/app.conf:/etc/app.conf" alpine sh -c '
+touch "$dir/app.conf"
+audit 0 --tmpfs /data -v "$dir/app.conf:/etc/app.conf" alpine sh -c '
   mkdir -p /usr/local/bin /data/new && flock /etc/passwd echo x >/data/file && echo x >>/etc/app.conf'
 
 # Docker's default seccomp profile forbids io_uring, Kubernetes by default does not.
 audit 1 --security-opt seccomp=unconfined -v "$PWD/uringmkdir:/uringmkdir:ro" alpine /uringmkdir /uring
-grep -q '/uringmkdir .* io_uring ' report.txt
+grep -q '/uringmkdir .* io_uring ' "$dir/report"

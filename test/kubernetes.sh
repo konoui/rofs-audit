@@ -1,7 +1,8 @@
 #!/bin/bash
-# Audits the pods in kind-pods.yaml and examples/sidecar.yaml in a new Kubernetes
+# Audits the pods in kubernetes.yaml and examples/sidecar.yaml in a new Kubernetes
 # cluster. Needs kind, Docker and ./rofs-audit for the same architecture.
 set -euo pipefail
+cd "$(dirname "$0")/.."
 name=rofs-audit-test node=rofs-audit-test-control-plane
 dir=$(mktemp -d)
 trap 'kind delete cluster --name $name --kubeconfig "$dir/config"; docker rmi rofs-audit:local >/dev/null; rm -rf "$dir"' EXIT
@@ -37,7 +38,7 @@ k wait --for=condition=Ready node --all --timeout=120s
 manifest daemonset | k apply -f -
 k rollout status daemonset/rofs-audit --timeout=60s
 k logs -f daemonset/rofs-audit >"$dir/daemon.txt" 2>&1 &
-pods=$(k apply -o name -f - <.github/kind-pods.yaml | grep ^pod/)
+pods=$(k apply -o name -f - <test/kubernetes.yaml | grep ^pod/)
 succeeded $pods || { k get pods; k get events | grep Warning; exit 1; }
 k delete daemonset/rofs-audit
 wait
@@ -52,7 +53,7 @@ for pod in ${pods//pod\//}; do
   esac
 done
 
-# The mounts that a read-only root filesystem changes, see audit-containers.sh.
+# The mounts that a read-only root filesystem changes, see containers.sh.
 read_only() { k logs "$1" | awk '$6 ~ /^ro/ {print $5}' | sort; }
 changed=$(comm -13 <(read_only clean-mounts) <(read_only clean-mounts-ro) | xargs)
 echo "readOnlyRootFilesystem changes: $changed"

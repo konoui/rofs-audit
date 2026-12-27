@@ -5,6 +5,7 @@
 # - The root directory of the host is mounted on another one. It depends on the kernel and
 #   on how it was booted how many mounts are below it.
 set -euo pipefail
+cd "$(dirname "$0")/.."
 
 inner() { docker exec rofs-host docker "$@"; }
 
@@ -30,16 +31,17 @@ audit() {
   inner run --rm --hostname writes -v data:/data alpine sh -c 'mkdir /made && echo x >/etc/written'
   inner run --rm --hostname clean -v data:/data alpine sh -c 'mkdir -p /usr/lib /data/new && echo x >/data/file'
   inner stop audit >/dev/null
-  inner logs audit >report.txt 2>&1
+  inner logs audit >"$dir/report" 2>&1
   [ "$(inner wait audit)" = 1 ]
-  grep -E ' (writes|clean) |runc:' report.txt || true # dockerd itself also runs in a container here
-  grep -q ' writes .* /made ' report.txt
-  grep -q ' writes .* /etc/written ' report.txt
-  if grep -E ' clean |runc:' report.txt; then echo "FAIL: nothing else writes"; return 1; fi
+  grep -E ' (writes|clean) |runc:' "$dir/report" || true # dockerd itself also runs in a container here
+  grep -q ' writes .* /made ' "$dir/report"
+  grep -q ' writes .* /etc/written ' "$dir/report"
+  if grep -E ' clean |runc:' "$dir/report"; then echo "FAIL: nothing else writes"; return 1; fi
   docker rm -f -v rofs-host >/dev/null
 }
 
-trap 'docker rm -f -v rofs-host >/dev/null 2>&1' EXIT
+dir=$(mktemp -d)
+trap 'docker rm -f -v rofs-host >/dev/null 2>&1; rm -rf "$dir"' EXIT
 docker pull -q alpine >/dev/null
 audit 'exec dockerd --storage-driver vfs' "$@"
 audit 'mkdir /root2; mount --rbind / /root2; exec chroot /root2 dockerd --storage-driver overlay2' "$@"
