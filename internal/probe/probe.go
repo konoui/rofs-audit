@@ -82,7 +82,7 @@ type Event struct {
 // Probe is a running audit.
 type Probe struct {
 	coll   *ebpf.Collection
-	hooks  []*ebpf.Program // those that record operations: no call may be skipped
+	hooks  []*ebpf.Program // no call of these may be skipped
 	links  []link.Link
 	reader *ringbuf.Reader
 	record ringbuf.Record // reused by Drain
@@ -115,7 +115,7 @@ func Start(ownPodOnly bool) (*Probe, error) {
 	}
 	p := &Probe{coll: coll}
 	for name, program := range spec.Programs {
-		if program.AttachType == ebpf.AttachTraceFEntry { // the others only take something back
+		if program.AttachType == ebpf.AttachTraceFEntry { // skipping one of the others only leads to an extra report
 			p.hooks = append(p.hooks, coll.Programs[name])
 		}
 	}

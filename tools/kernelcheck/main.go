@@ -66,6 +66,7 @@ var pinned = []struct{ file, name, last string }{
 	{"fs/open.c", "do_dentry_open", "security_file_open("},
 	{"fs/open.c", "do_faccessat", "__mnt_is_readonly("},
 	{"fs/namei.c", "inode_permission", "security_inode_permission("},
+	{"fs/namei.c", "path_openat", "alloc_empty_file("},
 	{"fs/namespace.c", "mnt_want_write", "return"},
 	{"fs/namespace.c", "mnt_want_write_file", "return"},
 }

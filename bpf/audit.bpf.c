@@ -138,7 +138,7 @@ struct {
 	__type(value, struct count);
 } counts SEC(".maps");
 
-// The last call of mnt_want_write() by each task, until settle() is called.
+// The last call of mnt_want_write() by each task, until settle() is called or a file is opened.
 struct pending { __u64 id[2]; struct super_block *sb; };
 struct {
 	__uint(type, BPF_MAP_TYPE_TASK_STORAGE);
@@ -608,6 +608,18 @@ int BPF_PROG(want_write_file, struct file *file)
 	if (!is_mount_audited(mnt))
 		return 0;
 	return record(BPF_CORE_READ(mnt, mnt_sb), HOOK_WANT_WRITE_FILE, file);
+}
+
+// An open begins. If an earlier one failed after mnt_want_write(), its call counts, even if
+// this one looks the same and succeeds without writing. Since Linux 6.12, opening a file
+// that exists does not always call mnt_want_write().
+SEC("fentry/alloc_empty_file")
+int open_start(void *ctx)
+{
+	struct pending *p = bpf_task_storage_get(&pending, bpf_get_current_task_btf(), 0, 0);
+	if (p)
+		p->sb = 0;
+	return 0;
 }
 
 // open for writing. Device nodes, FIFOs and sockets stay writable on a

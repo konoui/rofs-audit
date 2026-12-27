@@ -45,6 +45,11 @@ int inode_permission(struct inode *inode, int mask)
 	do_inode_permission(inode, mask);
 	return security_inode_permission(inode, mask);
 }
+
+static struct file *path_openat(struct nameidata *nd)
+{
+	file = alloc_empty_file();
+}
 `,
 		"security/security.c": `
 int security_file_open(struct file *file)
@@ -117,6 +122,7 @@ func TestChangesAreFound(t *testing.T) {
 		{"Rust", "rust/x.rs", "", "    unsafe { bindings::mnt_want_write(m) }\n", "not reviewed: rust/x.rs - unsafe"},
 		{"way around a hook", "fs/open.c", "\treturn security_file_open(f);", "\tif (new_flag)\n\t\treturn 0;\n\treturn security_file_open(f);", "not reviewed: fs/open.c do_dentry_open source:"},
 		{"hook before the check", "fs/open.c", "\terror = file_get_write_access(f);\n\treturn security_file_open(f);", "\tsecurity_file_open(f);\n\treturn file_get_write_access(f);", "not reviewed: fs/open.c do_dentry_open source:"},
+		{"another start of open", "fs/namei.c", "\tfile = alloc_empty_file();", "\tmnt_want_write(m);\n\tfile = alloc_empty_file();", "not reviewed: fs/namei.c path_openat source:"},
 		{"new argument", "security/security.c", "(struct inode *inode,", "(struct mnt_idmap *idmap, struct inode *inode,", "the arguments of security_inode_permission"},
 		{"hook removed", "fs/namespace.c", "int mnt_want_write(", "int mnt_want_write2(", "mnt_want_write does not exist"},
 		{"caller in the same file", "fs/namespace.c", "EXPORT_SYMBOL_GPL(mnt_want_write);", "int other(void)\n{\n\treturn mnt_want_write(m);\n}", "called in its own file, by other"},

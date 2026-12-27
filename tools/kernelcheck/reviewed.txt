@@ -20,6 +20,7 @@ fs/namei.c inode_permission source:babd872e
 fs/namei.c inode_permission source:e8cb8e11
 fs/namei.c inode_permission source:ee293be0
 fs/namei.c inode_permission source:ada8e0e0
+fs/namei.c path_openat source:aedbe1c3
 fs/namespace.c mnt_want_write source:31739d62
 fs/namespace.c mnt_want_write source:73ec9fc8
 fs/namespace.c mnt_want_write_file source:748fe136

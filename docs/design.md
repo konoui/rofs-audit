@@ -82,7 +82,8 @@ The kernel calls `mnt_want_write()` before it looks up the name. An operation is
 therefore recorded first and taken back if it turns out that there was nothing to
 write: `mkdir` returned `EEXIST`, or `open` found an existing file that is on a volume, or
 that it neither writes to nor truncates. If this cannot be confirmed for exactly this
-operation, it is reported.
+operation, it is reported. Every `open` starts with `alloc_empty_file()`; a hook there
+prevents that it takes back the record of an earlier one that failed.
 
 Two groups of events are set aside and counted separately. In both, the process does
 not write to an overlayfs that is its root:

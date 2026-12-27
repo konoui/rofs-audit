@@ -3,6 +3,7 @@ package selftest
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -34,13 +35,31 @@ var xattrs = "trusted."
 func file(dir string) string { return filepath.Join(dir, "file") }
 
 func open(flags int, name string) func(string) error {
-	return func(dir string) error {
-		fd, err := unix.Open(filepath.Join(dir, name), flags|unix.O_CLOEXEC, 0o644)
-		if err == nil {
-			unix.Close(fd)
-		}
-		return err
+	return func(dir string) error { return openPath(filepath.Join(dir, name), flags) }
+}
+
+func openPath(path string, flags int) error {
+	fd, err := unix.Open(path, flags|unix.O_CLOEXEC, 0o644)
+	if err == nil {
+		unix.Close(fd)
 	}
+	return err
+}
+
+// withoutOverride runs f while file permissions apply to this thread even if it is root.
+func withoutOverride(f func() error) error {
+	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var caps [2]unix.CapUserData
+	if unix.Capget(&header, &caps[0]) != nil {
+		return errUnavailable
+	}
+	fewer := caps
+	fewer[0].Effective &^= 1 << unix.CAP_DAC_OVERRIDE
+	if unix.Capset(&header, &fewer[0]) != nil {
+		return errUnavailable
+	}
+	defer unix.Capset(&header, &caps[0])
+	return f()
 }
 
 // onFD runs f on a descriptor that was opened read-only.
@@ -141,6 +160,13 @@ var ops = []op{
 		_ = open(unix.O_CREAT|unix.O_RDONLY, "file")(d)
 		return err
 	}},
+	// Paths are cut after 255 bytes, so the records of these two look the same.
+	{"open_creat_again", true, func(d string) error {
+		long := d + strings.Repeat("/.", 128)
+		err := withoutOverride(func() error { return openPath(long+"/locked/new", unix.O_CREAT|unix.O_RDONLY) })
+		_ = openPath(long+"/file", unix.O_CREAT|unix.O_RDONLY)
+		return err
+	}},
 	{"rename", true, func(d string) error { return unix.Rename(filepath.Join(d, "rename"), filepath.Join(d, "renamed")) }},
 	{"rename2", true, func(d string) error {
 		return unix.Renameat2(unix.AT_FDCWD, filepath.Join(d, "rename2"), unix.AT_FDCWD, filepath.Join(d, "renamed2"), unix.RENAME_NOREPLACE)
@@ -199,6 +225,9 @@ func prepare(dir string) error {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
 			return err
 		}
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "locked"), 0o555); err != nil {
+		return err
 	}
 	for _, f := range []string{"file", "unlink", "rename", "rename2", "uring1", "uring3"} {
 		if err := os.WriteFile(filepath.Join(dir, f), []byte("data"), 0o644); err != nil {

@@ -27,6 +27,10 @@ mutations=(
   'settle-mkdir       s/ret == -EEXIST/1/g'
   'special-files      s/type != S_IFREG && //'
 )
+# Older kernels call mnt_want_write() every time, which has the same effect.
+if printf '%s\n' 6.12 "$(docker info --format '{{.KernelVersion}}')" | sort -CV; then
+  mutations+=('settle-old-open    s/if \(p\)\n\t\tp->sb = 0;/if (0 \&\& p)\n\t\tp->sb = 0;/')
+fi
 
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
