@@ -125,9 +125,9 @@ audit stops. There are two variants:
   and make them its root, which needs `CAP_SYS_ADMIN` and `CAP_SYS_CHROOT`.
 - The **light** test only runs the operations on the writable root filesystem of its
   own container. Which of them a read-only mount refuses comes from a list. If that
-  root filesystem is read-only, it uses `/dev/shm` instead, which is audited until the
-  test ends, and also creates a directory on the root filesystem, which has to fail and
-  to be recorded.
+  root filesystem is read-only, it uses `/dev/shm`, `/tmp` or the directory given with
+  `--selftest-dir`. The filesystem of this directory is then audited until the test
+  ends. One operation always is on the root filesystem, to test that it is recognized.
 
 `run` uses the light test if `/` is an overlayfs, as in most containers, and the full
 test otherwise. `check` always uses the full test and also compares the

@@ -52,6 +52,12 @@ jobs:
             alpine /rofs-audit run --duration 1s 2>&1 | tee selftest.txt
           grep -q 'Self-test passed' selftest.txt
           grep -q 'not tested: .*uring_open' selftest.txt
+      - name: Self-test on a volume
+        if: ${{ !cancelled() }}
+        run: |
+          docker compose run --rm -T -v /boot:/boot:ro -v /selftest rofs-audit \
+            run --duration 1s --selftest-dir /selftest 2>&1 | tee selftest.txt
+          grep -q 'Self-test passed' selftest.txt
       - name: Audit containers
         if: ${{ !cancelled() }}
         run: .github/audit-containers.sh sudo ./rofs-audit

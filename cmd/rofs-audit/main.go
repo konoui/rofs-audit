@@ -82,7 +82,7 @@ func check() int {
 	}
 	defer p.Close()
 	warnNewKernel()
-	results, err := selftest.Run(p, true, func(probe.Event) {})
+	results, err := selftest.Run(p, true, "", func(probe.Event) {})
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "OPERATION\tREAD-ONLY\tWRITABLE\tRECORDED\tRESULT")
 	var unexpected []string
@@ -128,10 +128,11 @@ func lossError(p *probe.Probe) error {
 }
 
 type auditOptions struct {
-	duration  time.Duration
-	container string
-	sidecar   bool
-	json      bool
+	duration    time.Duration
+	container   string
+	sidecar     bool
+	json        bool
+	selftestDir string
 }
 
 func auditFlags() (*flag.FlagSet, *auditOptions) {
@@ -141,6 +142,7 @@ func auditFlags() (*flag.FlagSet, *auditOptions) {
 	f.StringVar(&o.container, "container", "", "only report containers whose ID or hostname contains this text")
 	f.BoolVar(&o.sidecar, "sidecar", false, "only audit the Kubernetes pod or ECS task that rofs-audit runs in")
 	f.BoolVar(&o.json, "json", false, "print the report as JSON")
+	f.StringVar(&o.selftestDir, "selftest-dir", "", "writable directory for the self-test (default: chosen automatically)")
 	return f, o
 }
 
@@ -164,7 +166,7 @@ func audit(args []string) int {
 	const cgroups = "/sys/fs/cgroup"
 	found := cgroup.HasContainer(cgroups, opts.container)
 	rep := report.New(opts.container)
-	results, err := selftest.Run(p, false, rep.Add)
+	results, err := selftest.Run(p, false, opts.selftestDir, rep.Add)
 	if err != nil {
 		return fail(err)
 	}

@@ -130,6 +130,8 @@ var ops = []op{
 	{"mkfifo", true, func(d string) error { return unix.Mkfifo(filepath.Join(d, "newfifo"), 0o644) }},
 	{"unlink", true, func(d string) error { return unix.Unlink(filepath.Join(d, "unlink")) }},
 	{"unlink_missing", true, func(d string) error { return unix.Unlink(filepath.Join(d, "missing")) }},
+	// On the root filesystem, wherever the directory of the self-test is.
+	{"unlink_rootfs", true, func(string) error { return unix.Unlink("/rofs-audit-selftest") }},
 	// The harmless operations that follow must not hide the first one.
 	{"unlink_then_exists", true, func(d string) error {
 		err := unix.Unlink(filepath.Join(d, "missing"))
@@ -188,9 +190,6 @@ var ops = []op{
 	{"access_r", false, func(d string) error { return unix.Access(file(d), unix.R_OK) }},
 	{bindMount, true, func(d string) error { return unix.Mkdir(filepath.Join(d, "bind", "newdir"), 0o755) }},
 }
-
-// rootOp is added if the root filesystem is read-only.
-var rootOp = op{"mkdir_rootfs", true, func(string) error { return unix.Mkdir("/rofs-audit-selftest", 0o755) }}
 
 // prepare creates the files that ops expect in dir.
 func prepare(dir string) error {

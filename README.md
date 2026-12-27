@@ -74,6 +74,7 @@ Start it before the containers.
 | `--container <text>` | Only report containers whose ID or hostname contains this text. Operations that cannot be assigned to a container are still reported |
 | `--sidecar` | Only audit the Kubernetes pod or ECS task that rofs-audit runs in |
 | `--json` | Print the report as JSON |
+| `--selftest-dir <dir>` | Writable directory for the self-test, for example on an `emptyDir` volume. Default: chosen automatically |
 
 ```sh
 sudo ./rofs-audit run --duration 1h --json > report.json
