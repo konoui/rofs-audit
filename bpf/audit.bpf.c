@@ -30,6 +30,7 @@
 #define PATH_LEN 256
 #define MAX_CGROUPS 8
 #define MAX_PARENTS 8
+#define MAX_ROOT_DEPTH 5
 #define CGROUP_NAME_LEN 128 // a container ID has 64 characters, plus prefix and suffix
 #define MAX_SYSCALLS 512
 
@@ -429,6 +430,27 @@ static __always_inline void count_drop(void)
 		__sync_fetch_and_add(n, 1);
 }
 
+// Returns whether two root directories are the same mount in two mount namespaces, one of
+// which is a copy of the other. The mounts below them have to be the same, too: they
+// differ after a chroot to a volume. Their number depends on how the host was booted.
+static __always_inline int is_same_root(struct vfsmount *a, struct vfsmount *b)
+{
+	struct mount *x = container_of(a, struct mount, mnt), *y = container_of(b, struct mount, mnt);
+
+	#pragma clang loop unroll(full)
+	for (int i = 0; i < MAX_ROOT_DEPTH; i++) {
+		struct mount *below_x = BPF_CORE_READ(x, mnt_parent), *below_y = BPF_CORE_READ(y, mnt_parent);
+		if (!below_x || !below_y || BPF_CORE_READ(x, mnt.mnt_root) != BPF_CORE_READ(y, mnt.mnt_root) ||
+		    BPF_CORE_READ(x, mnt_mountpoint) != BPF_CORE_READ(y, mnt_mountpoint))
+			return 0;
+		if (below_x == x || below_y == y) // the lowest mount is its own parent
+			return below_x == x && below_y == y;
+		x = below_x;
+		y = below_y;
+	}
+	return 0;
+}
+
 // Returns the cgroup of the container runtime if the task may be preparing a
 // container, otherwise 0. Such a task has its own mount namespace, but still the root
 // of the runtime, which is its first parent in another cgroup, and so has every
@@ -436,26 +458,26 @@ static __always_inline void count_drop(void)
 // container.
 static __always_inline struct cgroup *runtime_of(struct task_struct *task)
 {
-	struct cgroup *cgroup = BPF_CORE_READ(task, cgroups, dfl_cgrp);
+	struct cgroup *cgroup = BPF_CORE_READ(task, cgroups, dfl_cgrp), *other = cgroup;
 	struct mnt_namespace *ns = BPF_CORE_READ(task, nsproxy, mnt_ns);
 	struct dentry *root = BPF_CORE_READ(task, fs, root.dentry);
 	struct vfsmount *mnt = BPF_CORE_READ(task, fs, root.mnt);
-	struct mount *top = BPF_CORE_READ(container_of(mnt, struct mount, mnt), mnt_parent);
 
-	// The root of a mount namespace is mounted on the topmost mount, which is its
-	// own parent. A chroot to a volume is further down.
-	if (!cgroup || !ns || !root || !mnt || !top || BPF_CORE_READ(top, mnt_parent) != top)
+	if (!cgroup || !ns || !root || !mnt)
 		return 0;
 	#pragma clang loop unroll(full)
 	for (int i = 0; i < MAX_PARENTS; i++) {
 		task = BPF_CORE_READ(task, real_parent);
 		if (BPF_CORE_READ(task, fs, root.dentry) != root)
 			return 0;
-		struct cgroup *other = BPF_CORE_READ(task, cgroups, dfl_cgrp);
+		other = BPF_CORE_READ(task, cgroups, dfl_cgrp);
 		if (other != cgroup)
-			return BPF_CORE_READ(task, nsproxy, mnt_ns) != ns ? other : 0;
+			break;
 	}
-	return 0;
+	if (other == cgroup || BPF_CORE_READ(task, nsproxy, mnt_ns) == ns ||
+	    !is_same_root(mnt, BPF_CORE_READ(task, fs, root.mnt)))
+		return 0;
+	return other;
 }
 
 // Fills in everything that identifies the operation, and id. Returns the cgroup of
