@@ -158,8 +158,6 @@ record one that a read-only root filesystem refuses, the audit does not start.
 
 - Only operations during the audit are reported. A file that was opened for writing
   before it started is missed, and so is a monthly job that does not run meanwhile.
-- Applications that check for a read-only mount themselves, through `statvfs` or
-  `/proc/mounts`, may behave differently without appearing in the report.
 - A few operations that succeed on a read-only mount are reported too, such as
   opening an existing file for reading with `O_CREAT`.
 - On kernels running with `preempt=full`, heavy writes anywhere on the host can make
