@@ -153,8 +153,8 @@ code does not change.
 ## How it works
 
 The eBPF programs are attached to the kernel functions that check whether a mount
-is writable. Operations on overlayfs are recorded; writes to volumes on other
-filesystems are not. The container runtime's own operations are counted separately.
+is writable. Operations on the root filesystems of containers are recorded, writes to
+volumes are not. The container runtime's own operations are counted separately.
 
 Before each audit, a self-test performs about 50 operations. If rofs-audit does not
 record one that a read-only root filesystem refuses, the audit does not start.
@@ -163,9 +163,8 @@ record one that a read-only root filesystem refuses, the audit does not start.
 
 ## Limitations
 
-- Only containers with their root filesystem on overlayfs are audited, which is the
-  default of Docker and containerd. Others, for example with the btrfs or zfs storage
-  driver, do not appear in the report, and the result can still be `CLEAN`.
+- Containers with their own kernel, as with gVisor or Kata Containers, are not audited,
+  and the result can still be `CLEAN`.
 - Only operations during the audit are reported. A file that was opened for writing
   before it started is missed, and so is a monthly job that does not run meanwhile.
 - On kernels running with `preempt=full`, heavy writes anywhere on the host can make

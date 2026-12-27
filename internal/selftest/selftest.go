@@ -3,10 +3,8 @@
 //
 // Each operation runs on a writable overlayfs with the audit attached. The full
 // test also runs it on a read-only one, to learn what the kernel really does.
-// The light test relies on a list instead and mounts nothing.
-//
-// In both, the overlayfs is the root filesystem of the process, as in a
-// container, so that the report has to include the operations.
+// The light test relies on a list instead, mounts nothing and may run on another
+// filesystem.
 package selftest
 
 import (
@@ -62,101 +60,72 @@ func (r Result) Unexpected() bool {
 // filesystem is read-only.
 const shm = "/dev/shm"
 
-// lightDir returns a directory for the light test: wanted, or one that it chooses if
-// wanted is empty. If the light test is not possible, dir is empty. If dir is not on
-// the root filesystem, dev is the device number of its filesystem. This must not try to
-// write: on the root filesystem, that would be recorded.
-func lightDir(wanted string) (dir string, dev uint32, err error) {
-	var fs unix.Statfs_t
-	if err := unix.Statfs("/", &fs); err != nil {
-		return "", 0, err
-	}
-	if fs.Type != unix.OVERLAYFS_SUPER_MAGIC {
+// lightDir returns the directory for the light test, or "" if there is none. It uses
+// wanted if that is set. It must not try to write: on the root filesystem, that would
+// be recorded.
+func lightDir(p *probe.Probe, wanted string) (string, error) {
+	if !p.OwnRootAudited {
 		if wanted != "" {
-			return "", 0, errors.New("--selftest-dir needs a container with its root filesystem on overlayfs")
+			return "", errors.New("--selftest-dir is only for rofs-audit in a container")
 		}
-		return "", 0, nil
-	}
-	var root unix.Stat_t
-	if err := unix.Stat("/", &root); err != nil {
-		return "", 0, err
-	}
-	rootWritable := fs.Flags&unix.ST_RDONLY == 0
-	check := func(dir string) (dev uint32, err error) {
-		var st unix.Stat_t
-		if err := errors.Join(unix.Stat(dir, &st), unix.Statfs(dir, &fs)); err != nil {
-			return 0, err
-		}
-		if st.Dev == root.Dev && rootWritable {
-			return 0, nil
-		}
-		if st.Dev == root.Dev || fs.Flags&unix.ST_RDONLY != 0 {
-			return 0, unix.EROFS
-		}
-		return deviceOf(dir)
+		return "", nil
 	}
 	if wanted != "" {
-		if dev, err = check(wanted); err != nil {
-			return "", 0, fmt.Errorf("self-test directory %s: %w", wanted, err)
+		if err := writable(wanted); err != nil {
+			return "", fmt.Errorf("self-test directory %s: %w", wanted, err)
 		}
-		return wanted, dev, nil
+		return wanted, nil
 	}
-	if rootWritable {
-		if dev, err := check(os.TempDir()); err == nil && dev == 0 {
-			return os.TempDir(), 0, nil
+	tmp := os.TempDir()
+	if writable("/") == nil {
+		if onRootMount(tmp) {
+			return tmp, nil
 		}
-		return "/", 0, nil
+		return "/", nil
 	}
-	for _, dir := range []string{shm, os.TempDir()} {
-		if dev, err := check(dir); err == nil {
-			return dir, dev, nil
+	for _, dir := range []string{shm, tmp} {
+		if writable(dir) == nil {
+			return dir, nil
 		}
 	}
-	return "", 0, nil
+	return "", nil
 }
 
-// deviceOf returns the kernel's device number of the filesystem that dir is on. On
-// btrfs, stat() returns another one.
-func deviceOf(dir string) (uint32, error) {
-	var st unix.Statx_t
-	if err := unix.Statx(unix.AT_FDCWD, dir, 0, unix.STATX_MNT_ID, &st); err != nil {
-		return 0, err
+func writable(dir string) error {
+	var fs unix.Statfs_t
+	if err := unix.Statfs(dir, &fs); err != nil {
+		return err
 	}
-	mounts, err := os.ReadFile("/proc/self/mountinfo")
-	if err != nil {
-		return 0, err
+	if fs.Flags&unix.ST_RDONLY != 0 {
+		return unix.EROFS
 	}
-	for line := range strings.Lines(string(mounts)) {
-		var id, parent uint64
-		var major, minor uint32
-		if _, err := fmt.Sscanf(line, "%d %d %d:%d", &id, &parent, &major, &minor); err == nil && id == st.Mnt_id {
-			return major<<20 | minor, nil
-		}
-	}
-	return 0, errors.New("mount not found")
+	return nil
 }
 
-// reported tells whether an event of the self-test is in the report. Besides
-// what the report says, the event must show that the process has the overlayfs
-// as its root: that is what tells an application from the container runtime if
-// the container is not recognized by its cgroup.
-func reported(p *probe.Probe, e probe.Event) bool {
-	return e.ContainerRoot && !report.Ignored(e) && p.Count(e.ID) > 0
+func rootIsOverlayfs() bool {
+	var fs unix.Statfs_t
+	return unix.Statfs("/", &fs) == nil && fs.Type == unix.OVERLAYFS_SUPER_MAGIC
+}
+
+func onRootMount(dir string) bool {
+	var root, st unix.Statx_t
+	return unix.Statx(unix.AT_FDCWD, "/", 0, unix.STATX_MNT_ID, &root) == nil &&
+		unix.Statx(unix.AT_FDCWD, dir, 0, unix.STATX_MNT_ID, &st) == nil && st.Mnt_id == root.Mnt_id
 }
 
 // Run executes the self-test against a started probe. It fails if the audit
 // missed an operation that the read-only mount refused.
 //
-// Unless full is set, it is the light test if that is possible. dir is a directory for
-// it, or empty to choose one. The full test needs CAP_SYS_ADMIN.
+// Unless full is set, it is the light test if that is possible, in wanted or, if that
+// is empty, in a directory that it chooses. The full test needs CAP_SYS_ADMIN.
 //
 // Operations of other processes that are recorded meanwhile go to other. They
 // must not be discarded, because the probe reports a repeated operation once.
-func Run(p *probe.Probe, full bool, dir string, other func(probe.Event)) ([]Result, error) {
-	var dev uint32
+func Run(p *probe.Probe, full bool, wanted string, other func(probe.Event)) ([]Result, error) {
+	var dir string // empty for the full test
 	var err error
 	if !full {
-		if dir, dev, err = lightDir(dir); err != nil {
+		if dir, err = lightDir(p, wanted); err != nil {
 			return nil, err
 		}
 	}
@@ -176,16 +145,17 @@ func Run(p *probe.Probe, full bool, dir string, other func(probe.Event)) ([]Resu
 	if dir == "" {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Unshareflags: syscall.CLONE_NEWNS}
 	}
-	if err := p.SetTestDev(dev); err != nil {
+	hooksOnly := dir != "" && !onRootMount(dir)
+	if err := p.SetTesting(hooksOnly); err != nil {
 		return nil, err
 	}
 	out, err := cmd.Output()
-	if err := p.SetTestDev(0); err != nil {
+	if err := p.SetTesting(false); err != nil {
 		return nil, err
 	}
 	if errors.Is(err, unix.EPERM) && dir == "" {
-		return nil, fmt.Errorf("the self-test needs a container with its root filesystem on overlayfs and a writable "+
-			"directory (see --selftest-dir), or CAP_SYS_ADMIN to mount an overlayfs itself: %w", err)
+		return nil, fmt.Errorf("the self-test needs CAP_SYS_ADMIN to mount an overlayfs, or for \"run\" a container "+
+			"with a writable directory (see --selftest-dir): %w", err)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("self-test worker: %w", err)
@@ -202,9 +172,15 @@ func Run(p *probe.Probe, full bool, dir string, other func(probe.Event)) ([]Resu
 		return nil, err
 	}
 	recorded := map[int]bool{}
-	// On another filesystem, only the hooks are tested. The operation that always
-	// is on the root filesystem has to pass the rest.
-	pass := func(e probe.Event) bool { return reported(p, e) || dev != 0 && e.Dev == dev && p.Count(e.ID) > 0 }
+	// Besides what the report says, the event must show that the process has the
+	// overlayfs as its root: that is what tells an application from the container runtime
+	// if the container is not recognized by its cgroup. With hooksOnly, only rootfsUnlink
+	// has to pass this.
+	overlay := dir == "" || rootIsOverlayfs()
+	pass := func(i int, e probe.Event) bool {
+		inReport := !report.Ignored(e) && (e.ContainerRoot || !overlay)
+		return p.Count(e.ID) > 0 && (inReport || hooksOnly && results[i].Op != rootfsUnlink)
+	}
 	var pid uint32              // the worker's, as seen by the host
 	threads := map[string]int{} // operations by the kernel thread that performs them
 	for _, e := range events {
@@ -217,7 +193,7 @@ func Run(p *probe.Probe, full bool, dir string, other func(probe.Event)) ([]Resu
 			continue
 		} else if strings.HasPrefix(name, uringMark) {
 			threads[uring.WorkerName(e.TID)] = i
-		} else if pass(e) {
+		} else if pass(i, e) {
 			recorded[i] = true
 		}
 	}
@@ -226,10 +202,8 @@ func Run(p *probe.Probe, full bool, dir string, other func(probe.Event)) ([]Resu
 			continue
 		}
 		if e.PID != pid {
-			if dev == 0 || e.Dev != dev {
-				other(e)
-			}
-		} else if i, ok := threads[e.Comm]; ok && pass(e) {
+			other(e)
+		} else if i, ok := threads[e.Comm]; ok && pass(i, e) {
 			recorded[i] = true
 		}
 	}

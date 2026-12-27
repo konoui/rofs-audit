@@ -71,8 +71,10 @@ running kernel; without it the audit does not start.
 ### 3. The filter errs towards reporting
 
 Any overlayfs mount counts, not only the process's current root. This includes
-bind mounts of the root filesystem and processes in a `chroot`. Device nodes,
-FIFOs and sockets are skipped where the kernel skips them too.
+bind mounts of the root filesystem and processes in a `chroot`. On other filesystems,
+as with the btrfs, zfs or vfs storage driver, only the mount that is the process's root
+counts, unless it is the root directory of the host. Device nodes, FIFOs and sockets are
+skipped where the kernel skips them too.
 
 The kernel calls `mnt_want_write()` before it looks up the name. An operation is
 therefore recorded first and taken back if it turns out that there was nothing to
@@ -80,8 +82,8 @@ write: `mkdir` returned `EEXIST`, or `open` with `O_CREAT` found an existing fil
 neither writes to it nor truncates it. If this cannot be confirmed for exactly this
 operation, it is reported.
 
-Two groups of events are set aside and counted separately. In both, the root of
-the process is not the overlayfs that it writes to:
+Two groups of events are set aside and counted separately. In both, the process does
+not write to an overlayfs that is its root:
 
 - The container runtime or one of its hooks preparing a container, which they also do
   when the root will be read-only. Such a process has its own mount namespace, but
@@ -124,14 +126,15 @@ audit stops. There are two variants:
   kernel does, and on a writable one with the audit attached. It has to mount both
   and make them its root, which needs `CAP_SYS_ADMIN` and `CAP_SYS_CHROOT`.
 - The **light** test only runs the operations on the writable root filesystem of its
-  own container. Which of them a read-only mount refuses comes from a list. If that
-  root filesystem is read-only, it uses `/dev/shm`, `/tmp` or the directory given with
-  `--selftest-dir`. The filesystem of this directory is then audited until the test
-  ends. One operation always is on the root filesystem, to test that it is recognized.
+  own container. Which of them a read-only mount refuses comes from a list. If the root
+  filesystem is read-only, it uses `/dev/shm` or `/tmp` instead; `--selftest-dir` sets
+  another directory. Outside of the root filesystem, the operations of the self-test are
+  recorded as an exception, and one more operation on the root filesystem tests the
+  filter.
 
-`run` uses the light test if `/` is an overlayfs, as in most containers, and the full
-test otherwise. `check` always uses the full test and also compares the
-list with the kernel.
+`run` uses the light test in a container that has a writable directory, and the full
+test otherwise. `check` always uses the full test and also compares the list with the
+kernel.
 
 An operation only passes if the report would include it, too. An event that is
 recorded but mistaken for one of the container runtime counts as missed.
@@ -150,6 +153,9 @@ notices if a kernel starts to refuse an operation that is not refused today.
 Some operations that fail on any mount are reported although the error would be the
 same, for example `symlink` to a name that exists (`EEXIST`) or opening a missing file
 for writing without `O_CREAT` (`ENOENT`).
+
+`access(W_OK)` on a volume is reported if the volume is on the same filesystem as the
+root of the container. This is not possible with overlayfs.
 
 ## Limits of the path column
 

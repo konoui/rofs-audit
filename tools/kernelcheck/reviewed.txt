@@ -116,6 +116,8 @@ fs/overlayfs/util.c ovl_get_write_access mnt_get_write_access
 
 # The superblock is read-only, not the mount
 fs/namei.c sb_permission EROFS
+fs/quota/dquot.c vfs_setup_quota_inode EROFS
+fs/quota/quota.c do_quotactl EROFS
 security/integrity/ima/ima_appraise.c ima_fix_xattr EROFS
 
 # acct(): the file was opened for writing just before, which is hooked
@@ -125,9 +127,6 @@ kernel/acct.c acct_on mnt_get_write_access
 # NFS server: out of scope
 fs/nfsd/vfs.c nfsd_permission __mnt_is_readonly
 
-# Disk quotas, which overlayfs does not have
-fs/quota/dquot.c vfs_setup_quota_inode EROFS
-fs/quota/quota.c do_quotactl EROFS
 fs/quota/quota.c sys_quotactl_fd mnt_want_write
 
 # Network filesystems

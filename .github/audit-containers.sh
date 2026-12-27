@@ -34,8 +34,6 @@ grep -q ' /etc/written ' report.txt
 docker run -d --name busy alpine sh -c 'while :; do mkdir -p /usr/lib; usleep 5000; done' >/dev/null
 trap 'docker rm -f busy >/dev/null' EXIT
 audit 0 --tmpfs /data alpine sh -c 'mkdir -p /usr/local/bin /data/new && flock /etc/passwd echo x >/data/file'
-docker rm -f busy >/dev/null
-trap - EXIT
 
 # Docker's default seccomp profile forbids io_uring, Kubernetes by default does not.
 audit 1 --security-opt seccomp=unconfined -v "$PWD/uringmkdir:/uringmkdir:ro" alpine /uringmkdir /uring

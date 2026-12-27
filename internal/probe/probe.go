@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"unsafe"
 
@@ -67,7 +66,6 @@ type ID [2]uint64
 // Probe.Count tells how often it would have.
 type Event struct {
 	ID            ID
-	Dev           uint32 // of the filesystem, as in SetTestDev
 	Cgroup        uint64
 	CgroupPath    string // starts with "..." instead of "/" if the beginning is unknown
 	RuntimePath   string // cgroup of the container runtime if the process may be preparing a container, otherwise "..."
@@ -87,15 +85,14 @@ type Probe struct {
 	links  []link.Link
 	reader *ringbuf.Reader
 	record ringbuf.Record // reused by Drain
+
+	// OwnRootAudited tells whether the audit covers the root filesystem of the
+	// calling process, as it does in a container.
+	OwnRootAudited bool
 }
 
 // hooks lists the programs that record operations. No call of them may be skipped.
-// open_write also settles what want_write records, so it is attached before it.
-var hooks = []string{"open_write", "want_write", "want_write_file", "access_write"}
-
-// settlers lists the programs that only settle. While one of them is missing,
-// harmless operations are reported, so they are attached first and detached last.
-var settlers = []string{"mkdir_done", "mkdirat_done"}
+var hooks = []string{"want_write", "want_write_file", "open_write", "access_write"}
 
 // Start checks the kernel, loads the programs and attaches every hook. It
 // fails if any of this is not possible: a partial audit is never started.
@@ -134,6 +131,12 @@ func (p *Probe) attach(ownPodOnly bool) error {
 	if none != 1 {
 		return ErrLTO
 	}
+	if err := p.run("init", nil); err != nil {
+		return fmt.Errorf("find the root directory of the host: %w", err)
+	}
+	if err := p.coll.Variables["own_root_audited"].Get(&p.OwnRootAudited); err != nil {
+		return err
+	}
 	if ownPodOnly {
 		if err := p.limitToOwnPod(); err != nil {
 			return fmt.Errorf("find the pod of this container: %w", err)
@@ -148,10 +151,9 @@ func (p *Probe) attach(ownPodOnly bool) error {
 	if p.reader, err = ringbuf.NewReader(p.coll.Maps["events"]); err != nil {
 		return fmt.Errorf("open the event buffer: %w", err)
 	}
-	for _, name := range slices.Concat(settlers, hooks) {
-		program := p.coll.Programs[name]
-		if program == nil {
-			continue // arm64 has no mkdir()
+	for name, program := range p.coll.Programs {
+		if program.Type() != ebpf.Tracing {
+			continue // run from here
 		}
 		l, err := link.AttachTracing(link.TracingOptions{Program: program})
 		if err != nil {
@@ -159,7 +161,7 @@ func (p *Probe) attach(ownPodOnly bool) error {
 		}
 		p.links = append(p.links, l)
 	}
-	return nil
+	return p.coll.Variables["recording"].Set(true)
 }
 
 func (p *Probe) limitToOwnPod() error {
@@ -177,9 +179,8 @@ func (p *Probe) limitToOwnPod() error {
 	return p.run("set_scope", uint32(up))
 }
 
-// SetTestDev also audits the filesystem with this device number, which has the
-// kernel's internal format. 0 ends this.
-func (p *Probe) SetTestDev(dev uint32) error { return p.coll.Variables["test_dev"].Set(dev) }
+// SetTesting also audits child processes of this one on every filesystem.
+func (p *Probe) SetTesting(on bool) error { return p.coll.Variables["testing"].Set(on) }
 
 // run executes a program that returns 0 on success.
 func (p *Probe) run(name string, arg any) error {
@@ -241,8 +242,8 @@ func (p *Probe) Lost() (dropped, missed uint64, err error) {
 
 // Detach stops recording. Events already recorded can still be read.
 func (p *Probe) Detach() error {
-	var errs []error
-	for _, l := range slices.Backward(p.links) {
+	errs := []error{p.coll.Variables["recording"].Set(false)}
+	for _, l := range p.links {
 		errs = append(errs, l.Close())
 	}
 	p.links = nil
@@ -275,7 +276,6 @@ func decode(b []byte) (Event, error) {
 	}
 	return Event{
 		ID:            r.ID,
-		Dev:           r.Dev,
 		Cgroup:        r.Cgroup,
 		CgroupPath:    r.CgroupPath.String(),
 		RuntimePath:   r.RuntimePath.String(),

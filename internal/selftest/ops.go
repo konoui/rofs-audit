@@ -103,6 +103,9 @@ func dedupe(fd int) error {
 	return nil
 }
 
+// rootfsUnlink always is on the root filesystem, wherever the test directory is.
+const rootfsUnlink = "unlink_rootfs"
+
 // ops covers each way into the hooked functions, plus operations that must
 // stay allowed on a read-only mount (they show over-reporting, if any).
 var ops = []op{
@@ -130,8 +133,7 @@ var ops = []op{
 	{"mkfifo", true, func(d string) error { return unix.Mkfifo(filepath.Join(d, "newfifo"), 0o644) }},
 	{"unlink", true, func(d string) error { return unix.Unlink(filepath.Join(d, "unlink")) }},
 	{"unlink_missing", true, func(d string) error { return unix.Unlink(filepath.Join(d, "missing")) }},
-	// On the root filesystem, wherever the directory of the self-test is.
-	{"unlink_rootfs", true, func(string) error { return unix.Unlink("/rofs-audit-selftest") }},
+	{rootfsUnlink, true, func(string) error { return unix.Unlink("/rofs-audit-selftest") }},
 	// The harmless operations that follow must not hide the first one.
 	{"unlink_then_exists", true, func(d string) error {
 		err := unix.Unlink(filepath.Join(d, "missing"))
