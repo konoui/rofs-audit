@@ -143,7 +143,7 @@ func (r *Report) verdict() (name, message string) {
 	case !r.Complete:
 		return "incomplete", "INCOMPLETE: some operations were not recorded."
 	case r.HasViolations():
-		return "violations", "VIOLATIONS: the operations above need a writable volume or a change before the root filesystem is made read-only."
+		return "violations", "VIOLATIONS: the operations above would fail on a read-only root filesystem. Check whether the application can do without them, or give them a writable volume."
 	}
 	return "clean", "CLEAN: nothing that ran during this audit would have failed with EROFS."
 }

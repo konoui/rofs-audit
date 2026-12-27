@@ -22,7 +22,7 @@ CONTAINER     HOSTNAME  PID  PROCESS   EXECUTABLE    PARENT    OPERATION  PATH  
 0123456789ab  web-1     129  start.sh  /bin/busybox  sh        openat     /etc/app.conf  1
 0123456789ab  web-1     130  busybox   /bin/busybox  start.sh  mkdir      /tmp/cache     1
 
-VIOLATIONS: the operations above need a writable volume or a change before the root filesystem is made read-only.
+VIOLATIONS: the operations above would fail on a read-only root filesystem. Check whether the application can do without them, or give them a writable volume.
 ```
 
 ## Requirements
