@@ -177,6 +177,14 @@ struct {
 	__type(value, struct cgroup_path);
 } own SEC(".maps");
 
+// Another filesystem to audit, by its s_dev. Only set during the self-test.
+volatile __u32 test_dev;
+
+static __always_inline int is_audited(struct super_block *sb)
+{
+	return BPF_CORE_READ(sb, s_magic) == OVERLAYFS_MAGIC || (test_dev && BPF_CORE_READ(sb, s_dev) == test_dev);
+}
+
 // Strong reference: loading fails if the kernel configuration is not readable.
 extern _Bool CONFIG_LTO_NONE __kconfig;
 
@@ -482,7 +490,7 @@ SEC("fentry/mnt_want_write")
 int BPF_PROG(want_write, struct vfsmount *mnt)
 {
 	struct super_block *sb = BPF_CORE_READ(mnt, mnt_sb);
-	if (BPF_CORE_READ(sb, s_magic) != OVERLAYFS_MAGIC)
+	if (!is_audited(sb))
 		return 0;
 	return record(sb, HOOK_WANT_WRITE, 0);
 }
@@ -492,7 +500,7 @@ SEC("fentry/mnt_want_write_file")
 int BPF_PROG(want_write_file, struct file *file)
 {
 	struct super_block *sb = BPF_CORE_READ(file, f_path.mnt, mnt_sb);
-	if (BPF_CORE_READ(sb, s_magic) != OVERLAYFS_MAGIC)
+	if (!is_audited(sb))
 		return 0;
 	return record(sb, HOOK_WANT_WRITE_FILE, BPF_CORE_READ(file, f_path.dentry));
 }
@@ -507,7 +515,7 @@ int BPF_PROG(open_write, struct file *file)
 	if (!(mode & FMODE_WRITE) && !(flags & (O_CREAT | O_TRUNC)))
 		return 0;
 	struct super_block *sb = BPF_CORE_READ(file, f_path.mnt, mnt_sb);
-	if (BPF_CORE_READ(sb, s_magic) != OVERLAYFS_MAGIC)
+	if (!is_audited(sb))
 		return 0;
 	int special = is_special(BPF_CORE_READ(file, f_inode));
 	int refused = !special && mode & FMODE_WRITE;
@@ -524,7 +532,7 @@ int BPF_PROG(access_write, struct inode *inode, int mask)
 	if ((mask & (MAY_ACCESS | MAY_WRITE)) != (MAY_ACCESS | MAY_WRITE))
 		return 0;
 	struct super_block *sb = BPF_CORE_READ(inode, i_sb);
-	if (BPF_CORE_READ(sb, s_magic) != OVERLAYFS_MAGIC || is_special(inode))
+	if (!is_audited(sb) || is_special(inode))
 		return 0;
 	return record(sb, HOOK_ACCESS, 0);
 }

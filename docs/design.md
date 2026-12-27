@@ -124,10 +124,13 @@ audit stops. There are two variants:
   kernel does, and on a writable one with the audit attached. It has to mount both
   and make them its root, which needs `CAP_SYS_ADMIN` and `CAP_SYS_CHROOT`.
 - The **light** test only runs the operations on the writable root filesystem of its
-  own container. Which of them a read-only mount refuses comes from a list.
+  own container. Which of them a read-only mount refuses comes from a list. If that
+  root filesystem is read-only, it uses `/dev/shm` instead, which is audited until the
+  test ends, and also creates a directory on the root filesystem, which has to fail and
+  to be recorded.
 
-`run` uses the light test if `/` is a writable overlayfs, as in most containers, and
-the full test otherwise. `check` always uses the full test and also compares the
+`run` uses the light test if `/` is an overlayfs, as in most containers, and the full
+test otherwise. `check` always uses the full test and also compares the
 list with the kernel.
 
 An operation only passes if the report would include it, too. An event that is

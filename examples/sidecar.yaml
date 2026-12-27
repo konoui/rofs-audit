@@ -13,6 +13,8 @@ spec:
       args: [run, --sidecar]
       restartPolicy: Always
       securityContext:
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
         capabilities: {drop: [ALL], add: [BPF, PERFMON]}
       startupProbe: # the next container starts once the audit is running
         exec: {command: [/rofs-audit, ready]}

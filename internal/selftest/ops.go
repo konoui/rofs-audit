@@ -92,7 +92,9 @@ func setFileAttr(dir string) error {
 // dedupe asks to share the data of a file with itself.
 func dedupe(fd int) error {
 	request := unix.FileDedupeRange{Src_length: 1, Info: []unix.FileDedupeRangeInfo{{Dest_fd: int64(fd)}}}
-	if err := unix.IoctlFileDedupeRange(fd, &request); err != nil {
+	if err := unix.IoctlFileDedupeRange(fd, &request); err == unix.EOPNOTSUPP {
+		return errUnavailable // on tmpfs
+	} else if err != nil {
 		return err
 	}
 	if status := request.Info[0].Status; status < 0 {
@@ -187,6 +189,9 @@ var ops = []op{
 	{bindMount, true, func(d string) error { return unix.Mkdir(filepath.Join(d, "bind", "newdir"), 0o755) }},
 }
 
+// rootOp is added if the root filesystem is read-only.
+var rootOp = op{"mkdir_rootfs", true, func(string) error { return unix.Mkdir("/rofs-audit-selftest", 0o755) }}
+
 // prepare creates the files that ops expect in dir.
 func prepare(dir string) error {
 	for _, d := range []string{"empty", "rmdir", "sub"} {
@@ -200,7 +205,8 @@ func prepare(dir string) error {
 		}
 	}
 	for _, x := range []string{xattrs + "x", xattrs + "y"} {
-		if err := unix.Setxattr(file(dir), x, []byte("1"), 0); err != nil {
+		// Without support for them, removing one still has to be recorded.
+		if err := unix.Setxattr(file(dir), x, []byte("1"), 0); err != nil && err != unix.EOPNOTSUPP {
 			return err
 		}
 	}

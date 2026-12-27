@@ -66,6 +66,7 @@ type ID [2]uint64
 // Probe.Count tells how often it would have.
 type Event struct {
 	ID            ID
+	Dev           uint32 // of the filesystem, as in SetTestDev
 	Cgroup        uint64
 	CgroupPath    string // starts with "..." instead of "/" if the beginning is unknown
 	RuntimePath   string // cgroup of the container runtime if the process may be preparing a container, otherwise "..."
@@ -169,6 +170,10 @@ func (p *Probe) limitToOwnPod() error {
 	return p.run("set_scope", uint32(up))
 }
 
+// SetTestDev also audits the filesystem with this device number, which has the
+// kernel's internal format. 0 ends this.
+func (p *Probe) SetTestDev(dev uint32) error { return p.coll.Variables["test_dev"].Set(dev) }
+
 // run executes a program that returns 0 on success.
 func (p *Probe) run(name string, arg any) error {
 	ret, err := p.coll.Programs[name].Run(&ebpf.RunOptions{Context: arg})
@@ -263,6 +268,7 @@ func decode(b []byte) (Event, error) {
 	}
 	return Event{
 		ID:            r.ID,
+		Dev:           r.Dev,
 		Cgroup:        r.Cgroup,
 		CgroupPath:    r.CgroupPath.String(),
 		RuntimePath:   r.RuntimePath.String(),

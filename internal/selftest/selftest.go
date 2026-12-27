@@ -58,19 +58,30 @@ func (r Result) Unexpected() bool {
 	return !r.Skipped() && slices.ContainsFunc(ops, func(o op) bool { return o.name == r.Op && o.refused != (r.ReadOnly == "EROFS") })
 }
 
-// overlayDir returns a directory on the root filesystem if that is a writable
-// overlayfs, as in a container, or "". It must not try to write: that would be
-// recorded.
-func overlayDir() string {
+// shm is a tmpfs that containers can write to even if their root filesystem is
+// read-only.
+const shm = "/dev/shm"
+
+// lightDir returns a directory for the light test, or "" if there is none. That is
+// on the root filesystem if it is a writable overlayfs, as in most containers. If it
+// is a read-only one, dev is the device number of shm. This must not try to write:
+// that would be recorded.
+func lightDir() (dir string, dev uint32) {
 	var fs unix.Statfs_t
-	if unix.Statfs("/", &fs) != nil || fs.Type != unix.OVERLAYFS_SUPER_MAGIC || fs.Flags&unix.ST_RDONLY != 0 {
-		return ""
+	if unix.Statfs("/", &fs) != nil || fs.Type != unix.OVERLAYFS_SUPER_MAGIC {
+		return "", 0
 	}
 	var root, tmp unix.Stat_t
-	if unix.Stat("/", &root) == nil && unix.Stat(os.TempDir(), &tmp) == nil && root.Dev == tmp.Dev {
-		return os.TempDir()
+	if fs.Flags&unix.ST_RDONLY != 0 {
+		if unix.Statfs(shm, &fs) != nil || fs.Type != unix.TMPFS_MAGIC || fs.Flags&unix.ST_RDONLY != 0 || unix.Stat(shm, &tmp) != nil {
+			return "", 0
+		}
+		return shm, unix.Major(tmp.Dev)<<20 | unix.Minor(tmp.Dev)
 	}
-	return "/"
+	if unix.Stat("/", &root) == nil && unix.Stat(os.TempDir(), &tmp) == nil && root.Dev == tmp.Dev {
+		return os.TempDir(), 0
+	}
+	return "/", 0
 }
 
 // reported tells whether an event of the self-test is in the report. Besides
@@ -90,9 +101,10 @@ func reported(p *probe.Probe, e probe.Event) bool {
 // Operations of other processes that are recorded meanwhile go to other. They
 // must not be discarded, because the probe reports a repeated operation once.
 func Run(p *probe.Probe, full bool, other func(probe.Event)) ([]Result, error) {
-	dir := ""
+	var dir string
+	var dev uint32
 	if !full {
-		dir = overlayDir()
+		dir, dev = lightDir()
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -110,10 +122,16 @@ func Run(p *probe.Probe, full bool, other func(probe.Event)) ([]Result, error) {
 	if dir == "" {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Unshareflags: syscall.CLONE_NEWNS}
 	}
+	if err := p.SetTestDev(dev); err != nil {
+		return nil, err
+	}
 	out, err := cmd.Output()
+	if err := p.SetTestDev(0); err != nil {
+		return nil, err
+	}
 	if errors.Is(err, unix.EPERM) && dir == "" {
 		return nil, fmt.Errorf("the self-test has to mount an overlayfs, which needs CAP_SYS_ADMIN, "+
-			"or for \"run\" a container with a writable root filesystem on overlayfs: %w", err)
+			"or for \"run\" a container with its root filesystem on overlayfs: %w", err)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("self-test worker: %w", err)
@@ -130,6 +148,9 @@ func Run(p *probe.Probe, full bool, other func(probe.Event)) ([]Result, error) {
 		return nil, err
 	}
 	recorded := map[int]bool{}
+	// On shm, only the hooks are tested. The operation on the root filesystem has
+	// to pass the rest.
+	pass := func(e probe.Event) bool { return reported(p, e) || dev != 0 && e.Dev == dev && p.Count(e.ID) > 0 }
 	var pid uint32              // the worker's, as seen by the host
 	threads := map[string]int{} // operations by the kernel thread that performs them
 	for _, e := range events {
@@ -142,7 +163,7 @@ func Run(p *probe.Probe, full bool, other func(probe.Event)) ([]Result, error) {
 			continue
 		} else if strings.HasPrefix(name, uringMark) {
 			threads[uring.WorkerName(e.TID)] = i
-		} else if reported(p, e) {
+		} else if pass(e) {
 			recorded[i] = true
 		}
 	}
@@ -151,8 +172,10 @@ func Run(p *probe.Probe, full bool, other func(probe.Event)) ([]Result, error) {
 			continue
 		}
 		if e.PID != pid {
-			other(e)
-		} else if i, ok := threads[e.Comm]; ok && reported(p, e) {
+			if dev == 0 || e.Dev != dev {
+				other(e)
+			}
+		} else if i, ok := threads[e.Comm]; ok && pass(e) {
 			recorded[i] = true
 		}
 	}
@@ -216,8 +239,12 @@ func light(prefix, parent string) ([]Result, error) {
 	if err := prepare(dir); err != nil {
 		return nil, fmt.Errorf("prepare test files: %w", err)
 	}
+	todo := ops
+	if parent == shm {
+		todo = append(slices.Clone(ops), rootOp)
+	}
 	var results []Result
-	for _, o := range ops {
+	for _, o := range todo {
 		if o.name == bindMount {
 			continue
 		}
@@ -239,6 +266,9 @@ func full(prefix string) ([]Result, error) {
 		return nil, fmt.Errorf("make mounts private: %w", err)
 	}
 	root, err := os.MkdirTemp("", "rofs-audit-")
+	if err != nil {
+		root, err = os.MkdirTemp(shm, "rofs-audit-")
+	}
 	if err != nil {
 		return nil, err
 	}

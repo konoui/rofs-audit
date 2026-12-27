@@ -16,6 +16,8 @@ services:
   rofs-audit:
     <<: *common
     command: ["run"]
+    read_only: true
+    cap_drop: [ALL]
     cap_add: [BPF, PERFMON]
 
   check: # mounts filesystems, so it needs more privileges

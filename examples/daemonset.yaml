@@ -17,6 +17,8 @@ spec:
           image: rofs-audit:local # your image
           args: [run]
           securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
             capabilities: {drop: [ALL], add: [BPF, PERFMON]}
           startupProbe: # ready once the audit is running
             exec: {command: [/rofs-audit, ready]}

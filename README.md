@@ -85,7 +85,15 @@ In the JSON report, `verdict` is `clean`, `violations` or `incomplete`, and
 
 ### Running in a container
 
-After building, use [compose.yaml](compose.yaml):
+After building, start it with a read-only root filesystem and only the privileges
+that it needs:
+
+```sh
+docker run --rm --read-only --network none --cap-drop ALL --cap-add BPF --cap-add PERFMON \
+  --security-opt no-new-privileges -v "$PWD/rofs-audit:/rofs-audit:ro" alpine /rofs-audit run
+```
+
+Or use [compose.yaml](compose.yaml):
 
 ```sh
 docker compose run --rm rofs-audit
@@ -95,10 +103,9 @@ docker compose run --rm check
 
 If the host has no `/proc/config.gz`, add `-v /boot:/boot:ro` after `--rm`.
 
-`run` needs `CAP_BPF`, `CAP_PERFMON`, a writable root filesystem and at least 64 MB
-of memory. `check` needs `CAP_SYS_ADMIN` because it mounts filesystems. seccomp is
-turned off for rofs-audit so that the self-test can use io_uring; the audited
-containers need no changes.
+`run` needs at least 64 MB of memory. `check` needs `CAP_SYS_ADMIN` because it mounts
+filesystems. compose.yaml turns seccomp off for rofs-audit so that the self-test can
+use io_uring, which it skips otherwise. The audited containers need no changes.
 
 One rofs-audit per host audits all of its containers. To audit a single pod or ECS
 task, run it there as a sidecar with `--sidecar`. In both cases it has to start
