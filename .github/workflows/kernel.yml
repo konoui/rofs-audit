@@ -19,9 +19,8 @@ jobs:
         with:
           go-version-file: go.mod
       - run: |
-          url=https://github.com/torvalds/linux
-          version=$(git -c versionsort.suffix=-rc ls-remote --tags --refs --sort=-v:refname "$url" 'v*' | sed -n '1s,.*/,,p')
+          version=$(git -c versionsort.suffix=-rc ls-remote --tags --refs --sort=-v:refname \
+            https://github.com/torvalds/linux 'v*' | sed -n '1s,.*/,,p')
           echo "Linux $version"
-          git -c advice.detachedHead=false clone -q --depth 1 --filter=blob:none --sparse -b "$version" "$url" "$RUNNER_TEMP/linux"
-          git -C "$RUNNER_TEMP/linux" sparse-checkout set fs include ipc kernel mm security block init io_uring lib net rust virt
+          tools/kernelcheck/fetch.sh "$version" "$RUNNER_TEMP/linux"
           go run ./tools/kernelcheck "$RUNNER_TEMP/linux"

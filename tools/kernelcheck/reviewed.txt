@@ -127,8 +127,6 @@ kernel/acct.c acct_on mnt_get_write_access
 # NFS server: out of scope
 fs/nfsd/vfs.c nfsd_permission __mnt_is_readonly
 
-fs/quota/quota.c sys_quotactl_fd mnt_want_write
-
 # Network filesystems
 fs/netfs/buffered_write.c netfs_cleanup_buffered_write EROFS
 
@@ -183,9 +181,9 @@ fs/xattr.c sys_fremovexattr mnt_want_write_file
 fs/xattr.c sys_fsetxattr mnt_want_write_file
 io_uring/xattr.c __io_setxattr mnt_want_write
 
-# Callers of the hooks that an application cannot reach on its root filesystem:
-# booting, the kernel's own files, message queues, the upper layer of an overlayfs,
-# ioctls that overlayfs does not have
+# Callers of the hooks that are not in the self-test: booting, the kernel's own files,
+# message queues, the upper layer of an overlayfs, and what overlayfs does not have, such
+# as disk quotas. On other filesystems, the hooks record it.
 fs/crypto/policy.c fscrypt_ioctl_set_policy mnt_want_write_file
 fs/init.c init_chown mnt_want_write
 fs/namei.c __start_removing_path mnt_want_write
@@ -196,6 +194,7 @@ fs/open.c open_with_fake_path do_dentry_open
 fs/overlayfs/super.c ovl_get_indexdir mnt_want_write
 fs/overlayfs/super.c ovl_make_workdir mnt_want_write
 fs/overlayfs/util.c ovl_want_write mnt_want_write
+fs/quota/quota.c sys_quotactl_fd mnt_want_write
 fs/verity/enable.c fsverity_ioctl_enable mnt_want_write_file
 ipc/mqueue.c do_mq_open mnt_want_write
 ipc/mqueue.c sys_mq_unlink mnt_want_write

@@ -4,10 +4,12 @@
 # starts rofs-audit.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. test/lib.sh
 rofs_audit=("$@")
 dir=$(mktemp -d)
 trap 'docker rm -f busy >/dev/null 2>&1; rm -rf "$dir"' EXIT
 
+build -o "$dir/uringmkdir" ./test/uringmkdir
 docker pull -q alpine
 docker pull -q debian:stable-slim
 
@@ -52,5 +54,5 @@ audit 0 --tmpfs /data -v "$dir/app.conf:/etc/app.conf" alpine sh -c '
   mkdir -p /usr/local/bin /data/new && flock /etc/passwd echo x >/data/file && echo x >>/etc/app.conf'
 
 # Docker's default seccomp profile forbids io_uring, Kubernetes by default does not.
-audit 1 --security-opt seccomp=unconfined -v "$PWD/uringmkdir:/uringmkdir:ro" alpine /uringmkdir /uring
+audit 1 --security-opt seccomp=unconfined -v "$dir/uringmkdir:/uringmkdir:ro" alpine /uringmkdir /uring
 grep -q '/uringmkdir .* io_uring ' "$dir/report"

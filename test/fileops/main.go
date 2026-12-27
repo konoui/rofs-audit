@@ -3,9 +3,9 @@
 //
 //	fileops prepare <root> <count>              create the files that "run" uses
 //	fileops run <seed> <count>                  perform the operations, print how each one ended
-//	fileops compare <report> <name>=<read-only>,<writable>...
-//	                                            check the report of rofs-audit against the output
-//	                                            of "run" on both kinds of root filesystems
+//	fileops compare <directory> <hostname>...   check report.json of rofs-audit against the output
+//	                                            of "run" on both kinds of root filesystems,
+//	                                            <hostname>.read-only and <hostname>.writable
 //	fileops bench <directory>                   measure how long it takes to open files
 //
 // Each operation first runs on each target. Then follow count random ones, with other
@@ -88,13 +88,6 @@ func (c call) full() string {
 	return fmt.Sprintf("/proc/self/fd/%d/%s", c.at, c.target)
 }
 
-func ioctl(fd int, request uintptr, arg unsafe.Pointer) error {
-	if _, _, e := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), request, uintptr(arg)); e != 0 {
-		return e
-	}
-	return nil
-}
-
 var noFollow = []int{unix.AT_SYMLINK_NOFOLLOW}
 
 var ops = []op{
@@ -155,22 +148,22 @@ var ops = []op{
 	}),
 	onFD("fsetxattr", func(fd int) error { return unix.Fsetxattr(fd, "user.a", []byte("1"), 0) }),
 	onFD("fremovexattr", func(fd int) error { return unix.Fremovexattr(fd, "user.b") }),
-	onFD("ioctl setflags", func(fd int) error {
-		var flags int32
-		return ioctl(fd, unix.FS_IOC_SETFLAGS, unsafe.Pointer(&flags))
-	}),
+	onFD("ioctl setflags", func(fd int) error { return unix.IoctlSetPointerInt(fd, unix.FS_IOC_SETFLAGS, 0) }),
 	onFD("ioctl fssetxattr", func(fd int) error {
 		var attr [28]byte
-		return ioctl(fd, 0x401c5820, unsafe.Pointer(&attr))
+		if _, _, e := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), 0x401c5820, uintptr(unsafe.Pointer(&attr))); e != 0 {
+			return e
+		}
+		return nil
 	}),
 }
 
 // step is one planned operation.
 type step struct {
-	op            op
-	target, other string
-	flags, uid    int
-	style         string
+	call
+	op    op
+	uid   int
+	style string
 }
 
 // styles are the ways to name a target.
@@ -180,14 +173,14 @@ func plan(seed uint64, count int) []step {
 	var steps []step
 	for _, o := range ops {
 		for _, t := range targets {
-			steps = append(steps, step{op: o, target: t, other: "new", flags: o.base, style: "absolute"})
+			steps = append(steps, step{call: call{target: t, other: "new", flags: o.base}, op: o, style: "absolute"})
 		}
 	}
 	r := rand.New(rand.NewPCG(seed, 0))
 	pick := func(from []string) string { return from[r.IntN(len(from))] }
 	for range count {
 		o := ops[r.IntN(len(ops))]
-		s := step{op: o, target: pick(targets), other: pick(targets), flags: o.base, style: pick(styles), uid: 1000 * r.IntN(2)}
+		s := step{call: call{target: pick(targets), other: pick(targets), flags: o.base}, op: o, style: pick(styles), uid: 1000 * r.IntN(2)}
 		for _, f := range o.flags {
 			if r.IntN(4) == 0 {
 				s.flags |= f
@@ -269,39 +262,45 @@ func setUID(uid int) error {
 	return nil
 }
 
-// perform runs s in its directory. The name of the thread tells which operation an event
-// belongs to.
-func perform(i int, s step) (error, error) {
+// perform runs s in its directory and returns how it ended. The name of the thread tells
+// which operation an event belongs to.
+func perform(i int, s step) (outcome string, err error) {
 	dir := tree("/", i)
 	if err := unix.Chdir(dir); err != nil {
-		return nil, err
+		return "", err
 	}
 	fd, err := unix.Open(dir, unix.O_PATH|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	defer unix.Close(fd)
 	name := func(target string) string {
 		target = strings.ReplaceAll(target, "#", strconv.Itoa(i))
-		switch {
-		case path.IsAbs(target), s.style == "relative", s.style == "dirfd":
+		if path.IsAbs(target) {
 			return target
-		case s.style == "dotdot":
+		}
+		switch s.style {
+		case "absolute":
+			return dir + "/" + target
+		case "dotdot":
 			return fmt.Sprintf("dir/../../%d/%s", i, target)
-		case s.style == "procfd":
+		case "procfd":
 			return fmt.Sprintf("/proc/self/fd/%d/%s", fd, target)
 		}
-		return dir + "/" + target
+		return target
 	}
 	c := call{at: unix.AT_FDCWD, target: name(s.target), other: name(s.other), flags: s.flags}
 	if s.style == "dirfd" {
 		c.at = fd
 	}
 	if err := errors.Join(setUID(s.uid), setComm("op"+strconv.Itoa(i))); err != nil {
-		return nil, err
+		return "", err
 	}
-	result := s.op.do(c)
-	return result, errors.Join(setComm("fileops"), setUID(0))
+	outcome = "ok"
+	if err := s.op.do(c); err != nil {
+		outcome = unix.ErrnoName(err.(unix.Errno))
+	}
+	return outcome, errors.Join(setComm("fileops"), setUID(0))
 }
 
 func run(seed uint64, count int) error {
@@ -309,16 +308,9 @@ func run(seed uint64, count int) error {
 	unix.Umask(0)
 	out := bufio.NewWriter(os.Stdout)
 	for i, s := range plan(seed, count) {
-		result, err := perform(i, s)
+		outcome, err := perform(i, s)
 		if err != nil {
 			return fmt.Errorf("operation %d (%s): %w", i, s, err)
-		}
-		outcome := "ok"
-		var e unix.Errno
-		if errors.As(result, &e) {
-			outcome = unix.ErrnoName(e)
-		} else if result != nil {
-			outcome = result.Error()
 		}
 		fmt.Fprintf(out, "op%d\t%s\t%s\t%t\n", i, s, outcome, s.overReported())
 	}
@@ -342,8 +334,8 @@ func outcomes(file string) ([][]string, error) {
 	return out, nil
 }
 
-func compare(reportFile string, runs []string) error {
-	data, err := os.ReadFile(reportFile)
+func compare(dir string, hostnames []string) error {
+	data, err := os.ReadFile(filepath.Join(dir, "report.json"))
 	if err != nil {
 		return err
 	}
@@ -352,7 +344,7 @@ func compare(reportFile string, runs []string) error {
 		Violations []struct{ Hostname, Process string }
 	}
 	if err := json.Unmarshal(data, &report); err != nil {
-		return fmt.Errorf("%s: %w", reportFile, err)
+		return fmt.Errorf("report.json: %w", err)
 	}
 	if report.Verdict == "incomplete" {
 		return errors.New("the audit is incomplete")
@@ -362,45 +354,43 @@ func compare(reportFile string, runs []string) error {
 		reported[v.Hostname+" "+v.Process] = true
 	}
 	failed := false
-	for _, r := range runs {
-		name, files, _ := strings.Cut(r, "=")
-		readOnlyFile, writableFile, _ := strings.Cut(files, ",")
-		readOnly, err := outcomes(readOnlyFile)
+	for _, name := range hostnames {
+		readOnly, err := outcomes(filepath.Join(dir, name+".read-only"))
 		if err != nil {
 			return err
 		}
-		writable, err := outcomes(writableFile)
+		writable, err := outcomes(filepath.Join(dir, name+".writable"))
 		if err != nil {
 			return err
 		}
 		if len(readOnly) != len(writable) {
 			return fmt.Errorf("%s: %d operations, but %d on a writable root filesystem", name, len(readOnly), len(writable))
 		}
-		var total, refused, missed, extra, other int
+		var refused, missed, extra, other int
 		for i, fields := range readOnly {
-			total++
+			process, operation, outcome, overReported := fields[0], fields[1], fields[2], fields[3] == "true"
 			// The audit relies on EROFS being the only difference.
-			if before := writable[i][2]; fields[2] != rofs && fields[2] != before {
+			if before := writable[i][2]; outcome != rofs && outcome != before {
 				failed = true
-				fmt.Printf("CHANGED: %s: %s: %s instead of %s on a read-only root filesystem\n", name, fields[1], fields[2], before)
+				fmt.Printf("CHANGED: %s: %s: %s instead of %s on a read-only root filesystem\n", name, operation, outcome, before)
 			}
-			inReport := reported[name+" "+fields[0]]
-			switch outcome := fields[2]; {
+			inReport := reported[name+" "+process]
+			switch {
 			case outcome == rofs:
 				refused++
 				if !inReport {
 					missed++
-					fmt.Printf("MISSED: %s: %s\n", name, fields[1])
+					fmt.Printf("MISSED: %s: %s\n", name, operation)
 				}
 			case inReport && outcome != "ok":
 				other++
-			case inReport && fields[3] == "false":
+			case inReport && !overReported:
 				extra++
-				fmt.Printf("WRONG: %s: %s would succeed\n", name, fields[1])
+				fmt.Printf("WRONG: %s: %s would succeed\n", name, operation)
 			}
 		}
 		fmt.Printf("%s: %d operations, %d fail with EROFS, %d of them missed. Reported although they would succeed: %d, or fail in another way: %d\n",
-			name, total, refused, missed, extra, other)
+			name, len(readOnly), refused, missed, extra, other)
 		failed = failed || missed > 0 || extra > 0 || refused == 0
 	}
 	if failed {

@@ -6,6 +6,7 @@
 #   test/mutations.sh [name]...
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. test/lib.sh
 
 # name, and a Perl substitution for bpf/audit.bpf.c
 mutations=(
@@ -19,7 +20,7 @@ mutations=(
   'no-runtime-files   s/IS\("hosts"\).*;/0;/'
   'no-hostname        s/ \|\| IS\("hostname"\)//'
   'access-by-name     s/void \*alias = .*;/void *alias = 0;/'
-  'settle-any-open    s/if \(audited \|\| BPF_CORE_READ\(.*nameidata\)\)/if (1)/'
+  'settle-any-open    s/if \(BPF_CORE_READ\(.*nameidata\)\)/if (1)/'
   'settle-any-id      s/if \(e->id\[0\] != p->id\[0\].*\n.*return;//'
   'settle-truncate    s/ \|\| flags & O_TRUNC\)\);/));/'
   'settle-created     s/FMODE_WRITE \| FMODE_CREATED\)/FMODE_WRITE)/'
@@ -35,7 +36,7 @@ trap 'rm -rf "$dir"' EXIT
 try() {
   local name=$1 copy=$dir/$1 by reason
   mkdir "$copy"
-  cp -R bpf cmd internal test tools go.mod go.sum "$copy"
+  cp -R bpf cmd internal test go.mod go.sum "$copy"
   perl -0pi -e "$2" "$copy/bpf/audit.bpf.c"
   if [ "$name" != none ] && cmp -s bpf/audit.bpf.c "$copy/bpf/audit.bpf.c"; then
     echo "$name: FAIL: the substitution changes nothing"
@@ -44,7 +45,7 @@ try() {
   (
     cd "$copy"
     bpf/build.sh
-    CGO_ENABLED=0 GOOS=linux GOARCH=$(docker version --format '{{.Server.Arch}}') go build ./cmd/rofs-audit
+    build ./cmd/rofs-audit
   ) >"$copy/log" 2>&1 || { echo "$name: FAIL: does not build"; cat "$copy/log"; return 1; }
   if ! docker run --rm --privileged -v "$copy/rofs-audit:/rofs-audit:ro" alpine /rofs-audit check >"$copy/log" 2>"$copy/errors"; then
     by=self-test
@@ -57,7 +58,7 @@ try() {
     echo "$name: FAIL: nothing noticed it"
     return 1
   fi
-  reason=$(grep -hE '^(rofs-audit: the audit missed|MISSED|WRONG)' "$copy/errors" "$copy/log" | sed -n 1p)
+  reason=$(grep -hE '^(rofs-audit: the audit missed|MISSED|WRONG)' "$copy/errors" "$copy/log" | sed -n 1p || true)
   if [ "$name" = none ] || [ -z "$reason" ]; then
     echo "$name: FAIL: $by failed:"
     tail -n 20 "$copy/log" "$copy/errors"

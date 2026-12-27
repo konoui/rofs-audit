@@ -82,6 +82,7 @@ type Event struct {
 // Probe is a running audit.
 type Probe struct {
 	coll   *ebpf.Collection
+	hooks  []*ebpf.Program // those that record operations: no call may be skipped
 	links  []link.Link
 	reader *ringbuf.Reader
 	record ringbuf.Record // reused by Drain
@@ -90,9 +91,6 @@ type Probe struct {
 	// calling process, as it does in a container.
 	OwnRootAudited bool
 }
-
-// hooks lists the programs that record operations. No call of them may be skipped.
-var hooks = []string{"want_write", "want_write_file", "open_write", "access_write"}
 
 // Start checks the kernel, loads the programs and attaches every hook. It
 // fails if any of this is not possible: a partial audit is never started.
@@ -116,6 +114,11 @@ func Start(ownPodOnly bool) (*Probe, error) {
 			errors.Join(err, memlockErr))
 	}
 	p := &Probe{coll: coll}
+	for name, program := range spec.Programs {
+		if program.AttachType == ebpf.AttachTraceFEntry { // the others only take something back
+			p.hooks = append(p.hooks, coll.Programs[name])
+		}
+	}
 	if err := p.attach(ownPodOnly); err != nil {
 		p.Close()
 		return nil, err
@@ -230,10 +233,10 @@ func (p *Probe) Lost() (dropped, missed uint64, err error) {
 	if err := p.coll.Maps["dropped"].Lookup(uint32(0), &dropped); err != nil {
 		return 0, 0, fmt.Errorf("read the drop counter: %w", err)
 	}
-	for _, name := range hooks {
-		s, err := p.coll.Programs[name].Stats()
+	for _, program := range p.hooks {
+		s, err := program.Stats()
 		if err != nil {
-			return 0, 0, fmt.Errorf("read the miss counter of %s: %w", name, err)
+			return 0, 0, fmt.Errorf("read the miss counter of %s: %w", program, err)
 		}
 		missed += s.RecursionMisses
 	}

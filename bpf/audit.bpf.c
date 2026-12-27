@@ -224,7 +224,7 @@ static __always_inline int is_audited(struct super_block *sb, struct vfsmount *m
 	struct task_struct *task = bpf_get_current_task_btf();
 	struct vfsmount *root = BPF_CORE_READ(task, fs, root.mnt);
 
-	if (BPF_CORE_READ(sb, s_magic) == OVERLAYFS_MAGIC || is_runtime_file(file))
+	if (BPF_CORE_READ(sb, s_magic) == OVERLAYFS_MAGIC || (mnt != root && is_runtime_file(file)))
 		return 1;
 	if (mnt ? mnt == root : BPF_CORE_READ(root, mnt_sb) == sb)
 		return BPF_CORE_READ(root, mnt_root) != host_root;
@@ -613,18 +613,17 @@ int BPF_PROG(want_write_file, struct file *file)
 // open for writing. Device nodes, FIFOs and sockets stay writable on a
 // read-only mount, so they are skipped exactly as do_dentry_open() does. With
 // O_CREAT, the file may exist already. A symbolic link may also lead to another mount. If
-// no path is being followed there, the kernel opens a file for itself, as overlayfs does to
+// no path is being followed, the kernel opens a file for itself, as overlayfs does to
 // rename one.
 SEC("fentry/security_file_open")
 int BPF_PROG(open_write, struct file *file)
 {
-	__u32 mode = BPF_CORE_READ(file, f_mode), flags = BPF_CORE_READ(file, f_flags);
+	__u32 mode = file->f_mode, flags = file->f_flags;
 	if (!(mode & FMODE_WRITE) && !(flags & (O_CREAT | O_TRUNC)))
 		return 0;
 	struct vfsmount *mnt = BPF_CORE_READ(file, f_path.mnt);
-	int audited = is_mount_audited(mnt);
-	int writable = !audited || is_special(BPF_CORE_READ(file, f_inode));
-	if (audited || BPF_CORE_READ(bpf_get_current_task_btf(), nameidata))
+	int writable = !is_mount_audited(mnt) || is_special(BPF_CORE_READ(file, f_inode));
+	if (BPF_CORE_READ(bpf_get_current_task_btf(), nameidata))
 		settle(HOOK_OPEN_WRITE, writable || !(mode & (FMODE_WRITE | FMODE_CREATED) || flags & O_TRUNC));
 	if (writable || !(mode & FMODE_WRITE))
 		return 0;

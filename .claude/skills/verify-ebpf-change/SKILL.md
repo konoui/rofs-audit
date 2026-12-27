@@ -11,9 +11,8 @@ below find both; what they print still has to be judged.
 
 Keep a binary from before the change (`git stash` or a worktree) for steps 2 and 6.
 
-1. Build: `bpf/build.sh`, then `CGO_ENABLED=0 GOOS=linux go build ./cmd/rofs-audit` and
-   `./test/uringmkdir`. Commit `internal/probe/audit_*.o` with the source. They also change
-   if only comments moved lines.
+1. Build: `bpf/build.sh`, then `CGO_ENABLED=0 GOOS=linux go build ./cmd/rofs-audit`. Commit
+   `internal/probe/audit_*.o` with the source. They also change if only comments moved lines.
 2. `docker compose run --rm check` and `test/compare.sh`, the latter with several seeds:
    `for seed in 1 2 3 4 5; do SEED=$seed COUNT=2000 test/compare.sh; done`. Run it with
    `ROFS_AUDIT=<old binary>` too if the change is meant to fix something: it has to fail.
@@ -37,15 +36,11 @@ Keep a binary from before the change (`git stash` or a worktree) for steps 2 and
   this not happening. Find out in the kernel source why it does before anything else.
 - "fail in another way": expected, see `docs/design.md`.
 
-The script prints `SEED` and `COUNT`; the same values repeat a run.
-
 ## Before debugging a failed test
 
 - `rofs-audit` audits the whole host. `containers.sh` fails if any other container writes
   meanwhile. The scripts that filter by hostname or pod can overlap.
 - Process names are cut to 15 characters.
-- `test -w` of Alpine does not ask the kernel when run as root. Use Debian.
-- arm64 needs Linux 6.4 or later. Test older kernels on amd64.
 - Linux 5.15 has no `bpf_strncmp()`, and loops have to be unrolled.
 - The x86-64 runners of GitHub differ (Azure, AWS) in kernel and boot method. Compare the
   steps "Kernel" and "Set up job" with the last good run.

@@ -8,12 +8,13 @@
 # SEED and COUNT choose the random operations, ROFS_AUDIT another binary.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. test/lib.sh
 seed=${SEED:-$RANDOM} count=${COUNT:-1000} binary=${ROFS_AUDIT:-$PWD/rofs-audit}
 id=rofs-compare-$$
 dir=$(mktemp -d)
 trap 'docker rm -f $id >/dev/null 2>&1; docker rmi $id >/dev/null; rm -rf "$dir"' EXIT
 
-CGO_ENABLED=0 GOOS=linux GOARCH=$(docker version --format '{{.Server.Arch}}') go build -o "$dir/fileops" ./test/fileops
+build -o "$dir/fileops" ./test/fileops
 docker build -q --provenance=false -t $id -f - "$dir" >/dev/null <<END
 FROM alpine
 COPY fileops /
@@ -24,15 +25,15 @@ echo "SEED=$seed COUNT=$count"
 
 # The volumes of each container. The second one has the files of the container runtime
 # on a volume, the third one brings its own /etc/hosts.
-names=(plain etc-volume own-hosts)
+names=(plain-$$ etc-volume-$$ own-hosts-$$)
 fileops() {
   local name=$1 volumes=(-v /vol -v "$dir/app.conf:/vol.conf")
   shift
   case $name in
-  etc-volume) volumes+=(-v /etc) ;;
-  own-hosts) volumes+=(-v "$dir/app.conf:/etc/hosts") ;;
+  etc-volume-*) volumes+=(-v /etc) ;;
+  own-hosts-*) volumes+=(-v "$dir/app.conf:/etc/hosts") ;;
   esac
-  docker run --rm --hostname "$name-$$" "${volumes[@]}" "$@" $id /fileops run "$seed" "$count"
+  docker run --rm --hostname "$name" "${volumes[@]}" "$@" $id /fileops run "$seed" "$count"
 }
 all() {
   local pids=() name
@@ -43,14 +44,9 @@ all() {
 all read-only --read-only
 docker run -d --name $id --read-only --network none --cap-drop ALL --cap-add BPF --cap-add PERFMON \
   -v "$binary:/rofs-audit:ro" "$@" alpine /rofs-audit run --json >/dev/null
-for _ in $(seq 100); do
-  if docker exec $id /rofs-audit ready 2>/dev/null; then break; fi
-  sleep 0.1
-done
-docker exec $id /rofs-audit ready || { docker logs $id; exit 1; }
+wait_ready docker $id
 all writable
 docker stop $id >/dev/null
 docker logs $id 2>/dev/null >"$dir/report.json"
 
-docker run --rm -v "$dir:/dir:ro" $id /fileops compare /dir/report.json \
-  $(for name in "${names[@]}"; do echo "$name-$$=/dir/$name.read-only,/dir/$name.writable"; done)
+docker run --rm -v "$dir:/dir:ro" $id /fileops compare /dir "${names[@]}"

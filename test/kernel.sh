@@ -111,8 +111,8 @@ for mode in ro rw; do
   done
   mount -o remount,bind,$mode $mode/root
 done
-chroot ro/root /fileops run 1 300 >read-only
-/rofs-audit run --json >report 2>log &
+chroot ro/root /fileops run 1 300 >vm.read-only
+/rofs-audit run --json >report.json 2>log &
 audit=$!
 until grep -q Auditing log; do
   if ! kill -0 $audit; then cat log; break; fi
@@ -120,10 +120,10 @@ until grep -q Auditing log; do
 done
 id=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 mkdir /sys/fs/cgroup/$id
-sh -c "echo \$\$ >/sys/fs/cgroup/$id/cgroup.procs; exec chroot rw/root /fileops run 1 300" >writable
+sh -c "echo \$\$ >/sys/fs/cgroup/$id/cgroup.procs; exec chroot rw/root /fileops run 1 300" >vm.writable
 kill -INT $audit
 wait $audit
-/fileops compare report vm=read-only,writable && echo "PASS: the report agrees with a read-only root filesystem."
+/fileops compare . vm && echo "PASS: the report agrees with a read-only root filesystem."
 poweroff -f
 END
 chmod +x "$dir/root/init"

@@ -9,7 +9,7 @@ There are two separate questions: does the program still load and read the right
 does the kernel have new ways to fail with `EROFS` that no hook sees? The tests answer the
 first one, only reading the source answers the second.
 
-1. Get the source and run `tools/kernelcheck` as described in `docs/design.md`. Get the last
+1. Get the source with `tools/kernelcheck/fetch.sh` and run `tools/kernelcheck`. Get the last
    reviewed version (`cmd/rofs-audit/kernel.go`) as well, to compare the two.
 2. Judge every line of the output:
    - A place that reads the read-only flag or returns `EROFS`: can an application reach it,
@@ -26,10 +26,7 @@ first one, only reading the source answers the second.
    into another struct or union makes the program fail to load; `struct dentry___v7_1` shows
    how to handle both. `kernelcheck` does not look at this.
 4. Run `test/kernel.sh <version>`, on both architectures, and the oldest kernel again.
-5. Update `reviewedMajor` and `reviewedMinor`, `kernel_test.go` next to it, and the versions
-   in `README.md` and `docs/design.md`. Run `kernelcheck` on all versions listed there: a
-   changed list must still accept them.
+5. After the review, not because the tests pass, update `reviewedMajor` and `reviewedMinor`
+   and the versions in `README.md` and `docs/design.md`. Run `kernelcheck` on all versions
+   listed there: a changed list must still accept them.
 6. If the eBPF program changed, continue with the skill `verify-ebpf-change`.
-
-Do not raise the reviewed version because the tests pass. They only know operations that
-already existed.

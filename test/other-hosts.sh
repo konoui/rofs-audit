@@ -6,6 +6,7 @@
 #   on how it was booted how many mounts are below it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. test/lib.sh
 
 inner() { docker exec rofs-host docker "$@"; }
 
@@ -24,10 +25,7 @@ audit() {
 
   inner run -d --name audit --read-only --network none --cap-drop ALL --cap-add BPF --cap-add PERFMON \
     -v /rofs-audit:/rofs-audit:ro "$@" alpine /rofs-audit run >/dev/null
-  for _ in $(seq 100); do
-    if inner exec audit /rofs-audit ready 2>/dev/null; then break; fi
-    sleep 0.1
-  done
+  wait_ready inner audit
   inner run --rm --hostname writes -v data:/data alpine sh -c 'mkdir /made && echo x >/etc/written'
   inner run --rm --hostname clean -v data:/data alpine sh -c 'mkdir -p /usr/lib /data/new && echo x >/data/file'
   inner stop audit >/dev/null

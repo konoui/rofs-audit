@@ -40,15 +40,11 @@ other arguments or is called from its own file. It also fails if the source of a
 function has changed in which a check and a hook follow each other:
 
 ```sh
-git clone --depth 1 --filter=blob:none --sparse -b v6.18 https://github.com/torvalds/linux
-git -C linux sparse-checkout set fs include ipc kernel mm security block init io_uring lib net rust virt
+tools/kernelcheck/fetch.sh v6.18 linux
 go run ./tools/kernelcheck linux
 ```
 
 It accepts Linux 5.15, 6.1, 6.6, 6.8, 6.12, 6.18, 6.19 and 7.0 to 7.4.
-
-It also lists the callers of the hooks. The audit records what they do, but a new one
-that applications can reach should be added to the self-test.
 
 The tool finds changes, it does not judge them: a new place has to be read and
 added to the list with a reason. It cannot see a check that uses none of the
@@ -166,9 +162,9 @@ root of the container. This is not possible with overlayfs.
 `open` with `O_CREAT` through a symbolic link is reported if both the link and an existing
 file that it leads to are in directories of the root filesystem.
 
-Writes to a volume that is a single file are reported if that file is called `hosts`,
-`hostname`, `resolv.conf` or `.containerenv` on the host, and so is `access(W_OK)` on any
-file with such a name.
+Writes to a volume that is a single file are reported if the file has the name of one that
+container runtimes mount (see condition 3), and so is `access(W_OK)` on any file with such
+a name.
 
 ## Limits of the path column
 

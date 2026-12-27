@@ -33,12 +33,11 @@ VIOLATIONS: the operations above would fail on a read-only root filesystem. Chec
 - cgroup v2, to tell containers from the container runtime
 - Root privileges
 
-If the kernel lacks a required feature, rofs-audit exits with an error. On versions
-after 7.4 it prints a warning, because it could miss operations that are new there.
+If the kernel lacks a required feature, rofs-audit exits with an error. On later
+versions it prints a warning, because it could miss operations that are new there.
 
-It is tested with Docker (runc) on Ubuntu 24.04, on x86-64 and arm64. Without a
-container runtime, it was also tested on Linux 5.15, 6.1, 6.8, 6.12, 7.1, 7.3 and 7.4. Other
-container runtimes are untested.
+It is tested with Docker and with Kubernetes (containerd with runc and crun), on x86-64
+and arm64. Other container runtimes are untested.
 
 ## Build
 

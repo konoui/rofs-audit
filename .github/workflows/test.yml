@@ -26,6 +26,34 @@ jobs:
         run: |
           bpf/build.sh
           git diff --exit-code --stat internal/probe
+  oldest-kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Self-test and comparison on Linux 5.15
+        timeout-minutes: 5
+        run: test/kernel.sh ubuntu:22.04
+  kubernetes:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: CGO_ENABLED=0 go build ./cmd/rofs-audit
+      - run: go install sigs.k8s.io/kind@v0.33.0
+      - name: Audit Kubernetes pods
+        timeout-minutes: 5
+        run: test/kubernetes.sh
   test:
     strategy:
       fail-fast: false
@@ -46,14 +74,9 @@ jobs:
       - run: go vet ./...
       - run: go test ./...
       - run: CGO_ENABLED=0 go build ./cmd/rofs-audit
-      - run: CGO_ENABLED=0 go build ./test/uringmkdir
       - name: Self-test on the host
         timeout-minutes: 2
         run: sudo ./rofs-audit check
-      - name: Self-test and comparison on Linux 5.15
-        timeout-minutes: 5
-        if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}
-        run: test/kernel.sh ubuntu:22.04
       - name: Self-test in a container
         timeout-minutes: 2
         if: ${{ !cancelled() }}
@@ -103,9 +126,3 @@ jobs:
         timeout-minutes: 3
         if: ${{ !cancelled() }}
         run: test/other-hosts.sh -v /boot:/boot:ro
-      - name: Audit Kubernetes pods
-        timeout-minutes: 5
-        if: ${{ !cancelled() }}
-        run: |
-          go install sigs.k8s.io/kind@v0.33.0
-          test/kubernetes.sh
