@@ -46,12 +46,18 @@ var hints = [][]byte{
 }
 
 // hooks are the functions that bpf/audit.bpf.c attaches to, with the
-// arguments that it expects.
-var hooks = []struct{ file, name, args string }{
-	{"fs/namespace.c", "mnt_want_write", "struct vfsmount *m"},
-	{"fs/namespace.c", "mnt_want_write_file", "struct file *file"},
-	{"security/security.c", "security_file_open", "struct file *file"},
-	{"security/security.c", "security_inode_permission", "struct inode *inode, int mask"},
+// arguments that it can handle.
+var hooks = []struct {
+	file, name string
+	args       []string
+}{
+	{"fs/namespace.c", "mnt_want_write", []string{"struct vfsmount *m"}},
+	{"fs/namespace.c", "mnt_want_write_file", []string{"struct file *file"}},
+	{"security/security.c", "security_file_open", []string{"struct file *file"}},
+	{"security/security.c", "security_inode_permission", []string{
+		"struct inode *inode, int mask",
+		"const struct mnt_idmap *idmap, struct inode *inode, int mask", // since Linux 7.4
+	}},
 }
 
 // pinned lists the functions in which it matters how checks and hooks follow
@@ -188,8 +194,8 @@ func check(root, list string) (problems, missing []string, err error) {
 		f, ok := functions[h.file+" "+h.name]
 		if !ok {
 			problems = append(problems, fmt.Sprintf("%s: %s does not exist", h.file, h.name))
-		} else if f.args != h.args {
-			problems = append(problems, fmt.Sprintf("%s: the arguments of %s are (%s), expected (%s)", h.file, h.name, f.args, h.args))
+		} else if !slices.Contains(h.args, f.args) {
+			problems = append(problems, fmt.Sprintf("%s: the arguments of %s are (%s), expected (%s)", h.file, h.name, f.args, strings.Join(h.args, ") or (")))
 		}
 	}
 	for _, p := range pinned {

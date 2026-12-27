@@ -7,7 +7,7 @@ import (
 )
 
 // The last Linux version whose source was checked with tools/kernelcheck.
-const reviewedMajor, reviewedMinor = 7, 3
+const reviewedMajor, reviewedMinor = 7, 4
 
 // warnNewKernel points out what the self-test cannot know: whether the kernel
 // refuses operations that did not exist when the self-test was written.

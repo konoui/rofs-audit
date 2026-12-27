@@ -45,9 +45,7 @@ git -C linux sparse-checkout set fs include ipc kernel mm security block init io
 go run ./tools/kernelcheck linux
 ```
 
-It accepts Linux 5.15, 6.1, 6.6, 6.8, 6.12, 6.18, 6.19 and 7.0 to 7.3. It rejects
-7.4, where `security_inode_permission()` has a new first argument that the eBPF
-program does not handle yet.
+It accepts Linux 5.15, 6.1, 6.6, 6.8, 6.12, 6.18, 6.19 and 7.0 to 7.4.
 
 It also lists the callers of the hooks. The audit records what they do, but a new one
 that applications can reach should be added to the self-test.

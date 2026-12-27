@@ -26,8 +26,9 @@ first one, only reading the source answers the second.
    into another struct or union makes the program fail to load; `struct dentry___v7_1` shows
    how to handle both. `kernelcheck` does not look at this.
 4. Run `test/kernel.sh <version>`, on both architectures, and the oldest kernel again.
-5. Update `reviewedMajor` and `reviewedMinor`, and the versions in `docs/design.md`. Run
-   `kernelcheck` on all versions listed there: a changed list must still accept them.
+5. Update `reviewedMajor` and `reviewedMinor`, `kernel_test.go` next to it, and the versions
+   in `README.md` and `docs/design.md`. Run `kernelcheck` on all versions listed there: a
+   changed list must still accept them.
 6. If the eBPF program changed, continue with the skill `verify-ebpf-change`.
 
 Do not raise the reviewed version because the tests pass. They only know operations that

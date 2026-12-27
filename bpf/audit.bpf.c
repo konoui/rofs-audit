@@ -631,10 +631,19 @@ int BPF_PROG(open_write, struct file *file)
 	return record(BPF_CORE_READ(mnt, mnt_sb), HOOK_OPEN_WRITE, file);
 }
 
-// access(W_OK) and friends: MAY_ACCESS together with MAY_WRITE.
+// access(W_OK) and friends: MAY_ACCESS together with MAY_WRITE. The arguments are the
+// inode and the mask. Since Linux 7.4, there is another one before them.
 SEC("fentry/security_inode_permission")
-int BPF_PROG(access_write, struct inode *inode, int mask)
+int access_write(__u64 *ctx)
 {
+	__u64 args[2] = {ctx[0], ctx[1]};
+	// Linux 5.15 cannot count the arguments.
+	if (bpf_core_enum_value_exists(enum bpf_func_id, BPF_FUNC_get_func_arg) && bpf_get_func_arg_cnt(ctx) == 3) {
+		bpf_get_func_arg(ctx, 1, &args[0]);
+		bpf_get_func_arg(ctx, 2, &args[1]);
+	}
+	struct inode *inode = (void *)args[0];
+	int mask = args[1];
 	if ((mask & (MAY_ACCESS | MAY_WRITE)) != (MAY_ACCESS | MAY_WRITE))
 		return 0;
 	struct super_block *sb = BPF_CORE_READ(inode, i_sb);

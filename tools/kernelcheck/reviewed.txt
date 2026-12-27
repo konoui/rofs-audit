@@ -137,6 +137,7 @@ fs/proc/proc_sysctl.c insert_header EROFS
 kernel/params.c param_set_bool_enable_only EROFS
 
 # Names of error codes
+include/trace/events/nfs.h - { EROFS, "EROFS" }, \
 include/trace/misc/nfs.h - { EROFS, "EROFS" }, \
 include/uapi/asm-generic/errno-base.h - #define EROFS 30
 include/xen/interface/io/xs_wire.h - XSD_ERROR(EROFS),

@@ -14,6 +14,7 @@ mutations=(
   'no-want-write-file s/return record\(.*HOOK_WANT_WRITE_FILE, file\);/return 0;/'
   'no-open            s/return record\(.*HOOK_OPEN_WRITE, file\);/return 0;/'
   'no-access          s/return record\(sb, HOOK_ACCESS, 0\);/return 0;/'
+  'wrong-arguments    s/bpf_get_func_arg_cnt\(ctx\) == 3/1/'
   'other-filesystem   s/0x794c7630/0x794c7631/'
   'no-runtime-files   s/IS\("hosts"\).*;/0;/'
   'no-hostname        s/ \|\| IS\("hostname"\)//'

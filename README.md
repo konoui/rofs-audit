@@ -27,17 +27,17 @@ VIOLATIONS: the operations above need a writable volume or a change before the r
 
 ## Requirements
 
-- Linux 5.15 to 7.3 with BTF; on arm64, 6.4 or later
+- Linux 5.15 to 7.4 with BTF; on arm64, 6.4 or later
 - A kernel built without LTO, and a readable kernel configuration
   (`/proc/config.gz` or `/boot/config-*`) to confirm it
 - cgroup v2, to tell containers from the container runtime
 - Root privileges
 
 If the kernel lacks a required feature, rofs-audit exits with an error. On versions
-after 7.3 it prints a warning, because it could miss operations that are new there.
+after 7.4 it prints a warning, because it could miss operations that are new there.
 
 It is tested with Docker (runc) on Ubuntu 24.04, on x86-64 and arm64. Without a
-container runtime, it was also tested on Linux 5.15, 6.1, 6.8 and 6.12. Other
+container runtime, it was also tested on Linux 5.15, 6.1, 6.8, 6.12, 7.1, 7.3 and 7.4. Other
 container runtimes are untested.
 
 ## Build
