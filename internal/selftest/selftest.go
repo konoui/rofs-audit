@@ -41,7 +41,7 @@ type Result struct {
 	Recorded bool   `json:"recorded"`  // and would be reported for a container
 }
 
-// Missed reports a gap: the kernel refuses the operation, the audit is silent.
+// Missed reports that the kernel refuses the operation, but it was not recorded.
 func (r Result) Missed() bool { return r.ReadOnly == "EROFS" && !r.Recorded && !r.Skipped() }
 
 // Skipped reports an operation that is not available here.

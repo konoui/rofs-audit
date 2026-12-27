@@ -9,8 +9,8 @@ import (
 // The last Linux version whose source was checked with tools/kernelcheck.
 const reviewedMajor, reviewedMinor = 7, 4
 
-// warnNewKernel points out what the self-test cannot know: whether the kernel
-// refuses operations that did not exist when the self-test was written.
+// warnNewKernel prints a warning if the kernel is newer than the last reviewed one,
+// because it may refuse operations that the self-test does not contain.
 func warnNewKernel() {
 	release, err := os.ReadFile("/proc/sys/kernel/osrelease")
 	if err == nil && isNewer(string(release)) {

@@ -7,8 +7,8 @@ containers run normally. Nothing is blocked or changed.
 A read-only root filesystem keeps an attacker who gets into a container from
 modifying its programs and configuration. It is hard to be sure that an application
 will still work with it, though, because some files are only written at startup, on
-errors or in rarely used features. rofs-audit shows which writes actually happen, so
-that you can move them to a volume first.
+errors or in rarely used features. rofs-audit lists the writes that happen, so that you
+can move them to a volume first.
 
 The setting is called `readOnlyRootFilesystem` in Kubernetes,
 `readonlyRootFilesystem` in Amazon ECS and `--read-only` in Docker.
@@ -107,10 +107,9 @@ filesystems. compose.yaml turns seccomp off for rofs-audit so that the self-test
 use io_uring, which it skips otherwise. The audited containers need no changes.
 
 One rofs-audit per host audits all of its containers. To audit a single pod or ECS
-task, run it there as a sidecar with `--sidecar`. In both cases it has to start
-first: `rofs-audit ready` exits with 0 once the audit is running, for use in a
-startup probe or health check. Access to the host's PID or cgroup namespace is not
-needed.
+task, run it there as a sidecar with `--sidecar`. In both cases, start it before the
+containers. `rofs-audit ready` exits with 0 once the audit is running and can be used
+as a startup probe or health check. The host's PID and cgroup namespaces are not needed.
 
 ### Running in Kubernetes
 
@@ -176,16 +175,15 @@ record one that a read-only root filesystem refuses, the audit does not start.
 
 The unit tests need Linux: `go test ./...`. To test the eBPF programs against the
 running kernel, use `sudo ./rofs-audit check`. The scripts in [test](test) need Docker
-and `./rofs-audit` for Linux; each one says at the top what it tests. The most important
-ones are `compare.sh`, which compares the report with a root filesystem that really is
-read-only, and `kernel.sh`, which does the same on another kernel in a virtual machine.
+and `./rofs-audit` for Linux. Each one says at the top what it tests. `compare.sh` compares
+the report with containers that have a read-only root filesystem, and `kernel.sh` does the
+same on another kernel in a virtual machine.
 
 After changing `bpf/audit.bpf.c`, run `bpf/build.sh` and commit the new
 `internal/probe/audit_*.o`. It needs Docker and builds the same files on every
 machine.
 
-Bug reports and pull requests are welcome. For a kernel problem, include the
-output of `uname -r` and `rofs-audit check`.
+When reporting a problem, include the output of `uname -r` and `rofs-audit check`.
 
 ## License
 

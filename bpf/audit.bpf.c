@@ -563,7 +563,7 @@ static __always_inline int record(struct super_block *sb, __u32 hook, struct fil
 // The kernel calls mnt_want_write() before it knows whether there is anything to
 // write. This is called once it does. If harmless is set, a read-only mount would have
 // had the same result, and the call no longer counts. It has to be the same operation:
-// the last call may belong to an earlier one. In any doubt, the call still counts.
+// the last call may belong to an earlier one. If unsure, the call still counts.
 static __always_inline void settle(__u32 slot, int harmless)
 {
 	struct task_struct *task = bpf_get_current_task_btf();

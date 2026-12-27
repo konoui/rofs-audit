@@ -93,7 +93,7 @@ type Probe struct {
 }
 
 // Start checks the kernel, loads the programs and attaches every hook. It
-// fails if any of this is not possible: a partial audit is never started.
+// fails if any of this is not possible.
 //
 // With ownPodOnly, it only records operations in the pod or ECS task that the
 // calling process belongs to.
@@ -228,7 +228,7 @@ func (p *Probe) Count(id ID) uint64 {
 
 // Lost returns how many operations went unrecorded, because the event buffer
 // was full or because a hook did not run. Unless both are zero, the audit
-// proves nothing.
+// is incomplete.
 func (p *Probe) Lost() (dropped, missed uint64, err error) {
 	if err := p.coll.Maps["dropped"].Lookup(uint32(0), &dropped); err != nil {
 		return 0, 0, fmt.Errorf("read the drop counter: %w", err)

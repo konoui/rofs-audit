@@ -1,14 +1,13 @@
 # Design
 
-## Claim
+## What `CLEAN` means
 
-> If an audit ends with `CLEAN`, nothing that ran during it would have failed
-> with `EROFS` had the container's root mount been read-only.
+If an audit ends with `CLEAN`, no operation during it would have failed with `EROFS`
+on a read-only root filesystem. This depends on the four conditions below.
 
-This holds if the four conditions below hold. Opening a file for writing is what
-fails, not the writes that follow. A file that was opened before the audit is
-therefore not reported, and the claim is only useful for containers created
-during the audit.
+On a read-only mount, opening a file for writing fails. Writes to a file that is
+already open are not checked, so a file that was opened before the audit is not
+reported. Start the audit before the containers.
 
 ### 1. The hooks cover every place where the mount flag matters
 
@@ -22,11 +21,11 @@ directly or through `__mnt_is_readonly()`, by:
 | write access taken in `do_dentry_open()` | open for writing fails | hook `security_file_open` |
 | `faccessat()` | `access(W_OK)` fails | hook `security_inode_permission` |
 | `touch_atime()`, `file_update_time()` | none, the error is discarded | not needed |
-| `statfs`, `/proc/*/mounts` | the flag is visible, nothing fails | **out of scope** |
-| mount and remount, nfsd, creating an overlayfs | needs privileges | **out of scope** |
+| `statfs`, `/proc/*/mounts` | the flag is visible, nothing fails | out of scope |
+| mount and remount, nfsd, creating an overlayfs | needs privileges | out of scope |
 
-The last two hooks run after the check rather than at it. Between the check and
-the hook an operation can only fail for a reason that also applies without the
+`security_file_open` runs shortly after the check and `security_inode_permission`
+shortly before it. Anything else that fails between the two also fails without the
 read-only flag.
 
 Several operations fail with `EROFS` on a read-only mount although they also fail
@@ -46,14 +45,13 @@ go run ./tools/kernelcheck linux
 
 It accepts Linux 5.15, 6.1, 6.6, 6.8, 6.12, 6.18, 6.19 and 7.0 to 7.4.
 
-The tool finds changes, it does not judge them: a new place has to be read and
-added to the list with a reason. It cannot see a check that uses none of the
-names it searches for. For the kernel of a distribution, run it on that
-distribution's source.
+A new place has to be reviewed by hand and added to the list with a reason. A check
+that uses none of the names that the tool searches for is not found. For the kernel
+of a distribution, run it on that distribution's source.
 
 `check` and `run` print a warning on versions that are newer than the last one
-reviewed, which is set in `cmd/rofs-audit/kernel.go`. The self-test cannot replace
-the review, because it only knows the operations that existed when it was written.
+reviewed, which is set in `cmd/rofs-audit/kernel.go`. The self-test does not cover
+operations that were added to the kernel later.
 
 ### 2. No call bypasses a hook
 
@@ -62,7 +60,7 @@ Without link-time optimization the compiler cannot copy them into a caller, so
 every call reaches the function's entry. `CONFIG_LTO_NONE` is read from the
 running kernel; without it the audit does not start.
 
-### 3. The filter errs towards reporting
+### 3. In doubt, an operation is reported
 
 Any overlayfs mount counts, not only the process's current root. This includes
 bind mounts of the root filesystem and processes in a `chroot`. On other filesystems,
@@ -72,8 +70,8 @@ skipped where the kernel skips them too.
 
 Container runtimes mount a few files from the host, and make them read-only together with
 the root: `/etc/hosts`, `/etc/hostname`, `/etc/resolv.conf` and, with Podman and CRI-O,
-`/run/.containerenv`. In a container with a writable root, the kernel knows no difference
-between them and a volume. They are therefore recognized by the name of the file on the
+`/run/.containerenv`. In a container with a writable root, the kernel does not distinguish
+them from a volume. They are therefore recognized by the name of the file on the
 host. Kubernetes leaves `/etc/hosts` writable, and there the file has another name. The
 tests compare the mounts of a container with and without a read-only root filesystem, and
 fail if Docker or containerd changes one that is not in the list.
@@ -82,8 +80,8 @@ The kernel calls `mnt_want_write()` before it looks up the name. An operation is
 therefore recorded first and taken back if it turns out that there was nothing to
 write: `mkdir` returned `EEXIST`, or `open` found an existing file that is on a volume, or
 that it neither writes to nor truncates. If this cannot be confirmed for exactly this
-operation, it is reported. Every `open` starts with `alloc_empty_file()`; a hook there
-prevents that it takes back the record of an earlier one that failed.
+operation, it is reported. Every `open` starts with `alloc_empty_file()`. With a hook
+there, it cannot take back the record of an earlier `open` that failed.
 
 Two groups of events are set aside and counted separately. In both, the process does
 not write to an overlayfs that is its root:
@@ -95,9 +93,9 @@ not write to an overlayfs that is its root:
 - A process whose cgroup is known and is not a container's, such as `dockerd`
   creating `/etc/hosts`. If the cgroup cannot be determined, the event is reported.
 
-There is one exception that is missed, because it looks like the first group: the first
-process of a privileged container enters the host's mount namespace, creates a new one
-there, and writes to its container through a file descriptor that it opened before.
+One case is missed because it looks like the first group: the first process of a
+privileged container enters the host's mount namespace, creates a new one there, and
+writes to its container through a file descriptor that it opened before.
 
 The eBPF program reads the names of the cgroup and its parents when the operation
 happens. rofs-audit therefore needs no access to the host's cgroups or processes, and
@@ -121,14 +119,13 @@ this is common, and the audit then ends as `INCOMPLETE`.
 
 ## Self-test
 
-The conditions are the argument; the self-test tries to refute it. Passing does not
-prove the claim, but a single missed operation disproves it for that kernel, and the
-audit stops. There are two variants:
+The self-test performs a fixed list of operations and checks that the audit records
+them. If one is missed, the audit does not start. There are two variants:
 
-- The **full** test runs each operation on a read-only overlayfs, to learn what the
+- The full test runs each operation on a read-only overlayfs, to learn what the
   kernel does, and on a writable one with the audit attached. It has to mount both
   and make them its root, which needs `CAP_SYS_ADMIN` and `CAP_SYS_CHROOT`.
-- The **light** test only runs the operations on the writable root filesystem of its
+- The light test only runs the operations on the writable root filesystem of its
   own container. Which of them a read-only mount refuses comes from a list. If the root
   filesystem is read-only, it uses `/dev/shm` or `/tmp` instead; `--selftest-dir` sets
   another directory. Outside of the root filesystem, the operations of the self-test are
@@ -147,15 +144,15 @@ Operations that the kernel or seccomp does not offer, such as io_uring with Dock
 default profile, are skipped, and `run` names them. They are still recorded if an
 audited container uses them.
 
-Both notice a hook that does not fire or that misreads its arguments: disabling any
-one of the four hooks makes both fail. Only the full test covers bind mounts and
-notices if a kernel starts to refuse an operation that is not refused today.
+Both fail if one of the four hooks does not run or reads its arguments incorrectly.
+Only the full test covers bind mounts and notices if a kernel refuses an operation
+that the list says is allowed.
 
 ## Known over-reporting
 
-Some operations that fail on any mount are reported although the error would be the
-same, for example `symlink` to a name that exists (`EEXIST`) or opening a missing file
-for writing without `O_CREAT` (`ENOENT`).
+Some operations that fail with the same error on any mount are reported, for example
+`symlink` to a name that exists (`EEXIST`) or opening a missing file for writing without
+`O_CREAT` (`ENOENT`).
 
 `access(W_OK)` on a volume is reported if the volume is on the same filesystem as the
 root of the container. This is not possible with overlayfs.

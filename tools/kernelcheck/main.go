@@ -2,8 +2,7 @@
 // docs/design.md. It fails if a tree reads the read-only mount flag in a place
 // that nobody has reviewed, or if a hooked function has changed.
 //
-// It finds changes; whether a new place matters has to be decided by a person,
-// who then adds it to reviewed.txt.
+// A new place has to be reviewed by hand and added to reviewed.txt.
 package main
 
 import (
@@ -81,7 +80,7 @@ func fingerprint(body, last string) string {
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// Without these the result would say nothing. The others are only reported.
+// A tree must have the required directories. Missing optional ones are only printed.
 var required = []string{"fs", "include", "ipc", "kernel", "mm", "security"}
 var optional = []string{"block", "drivers", "init", "io_uring", "lib", "net", "rust", "virt"}
 

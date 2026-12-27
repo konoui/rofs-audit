@@ -5,9 +5,8 @@ description: Verify a change to rofs-audit's eBPF program, its loader, or the se
 
 # Verify a change to the eBPF program
 
-A missed operation is the worst bug this tool can have: the user turns on a read-only root
-filesystem and the application breaks. Extra reports are bad, but less so. The scripts
-below find both; what they print still has to be judged.
+A missed operation is worse than an extra report: the user turns on a read-only root
+filesystem and the application breaks. The scripts below look for both.
 
 Keep a binary from before the change (`git stash` or a worktree) for steps 2 and 6.
 
@@ -21,7 +20,7 @@ Keep a binary from before the change (`git stash` or a worktree) for steps 2 and
    `v7.0 arm64` (another mount below the root), `v7.1 arm64` (`d_alias` moved), and the last
    version in `cmd/rofs-audit/kernel.go`. Three at a time are fine.
 4. `test/mutations.sh`. For a new condition in the program, first add a mutation that
-   breaks it. "nothing noticed it" means that a test is missing, not that the code is fine.
+   breaks it. "nothing noticed it" means that a test is missing.
 5. `test/containers.sh docker compose run --rm -T rofs-audit`, `test/sidecar.sh`,
    `test/other-hosts.sh` and `test/kubernetes.sh` (needs kind).
 6. `test/overhead.sh <old binary>`, with nothing else running.
@@ -33,7 +32,7 @@ Keep a binary from before the change (`git stash` or a worktree) for steps 2 and
   enough information. Otherwise describe it under "Known over-reporting" in
   `docs/design.md` and add it to `overReported()` in `test/fileops/main.go`.
 - `CHANGED`: a read-only root filesystem has another effect than `EROFS`. The audit relies on
-  this not happening. Find out in the kernel source why it does before anything else.
+  this not happening. Find the reason in the kernel source first.
 - "fail in another way": expected, see `docs/design.md`.
 
 ## Before debugging a failed test

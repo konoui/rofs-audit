@@ -5,8 +5,8 @@ import "golang.org/x/sys/unix"
 // syscallInfo names a syscall and says which of its arguments (1-based, 0 for
 // none) hold the path and the directory or file descriptor.
 //
-// The table only makes reports readable. An entry missing here never hides an
-// operation; it is reported by number and without a path.
+// An operation of a syscall that is not in the table is reported by number and
+// without a path.
 type syscallInfo struct {
 	name        string
 	path, dirfd uint8
