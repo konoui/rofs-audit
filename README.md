@@ -30,7 +30,6 @@ VIOLATIONS: the operations above need a writable volume or a change before the r
 - Linux 5.15 to 7.3 with BTF; on arm64, 6.4 or later
 - A kernel built without LTO, and a readable kernel configuration
   (`/proc/config.gz` or `/boot/config-*`) to confirm it
-- Containers with an overlayfs root filesystem
 - cgroup v2, to tell containers from the container runtime
 - Root privileges
 
@@ -164,6 +163,9 @@ record one that a read-only root filesystem refuses, the audit does not start.
 
 ## Limitations
 
+- Only containers with their root filesystem on overlayfs are audited, which is the
+  default of Docker and containerd. Others, for example with the btrfs or zfs storage
+  driver, do not appear in the report, and the result can still be `CLEAN`.
 - Only operations during the audit are reported. A file that was opened for writing
   before it started is missed, and so is a monthly job that does not run meanwhile.
 - On kernels running with `preempt=full`, heavy writes anywhere on the host can make
