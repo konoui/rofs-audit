@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"os"
 	"path"
@@ -335,23 +336,28 @@ func outcomes(file string) ([][]string, error) {
 }
 
 func compare(dir string, hostnames []string) error {
-	data, err := os.ReadFile(filepath.Join(dir, "report.json"))
+	file, err := os.Open(filepath.Join(dir, "report.json"))
 	if err != nil {
 		return err
 	}
-	var report struct {
-		Verdict    string
-		Violations []struct{ Hostname, Process string }
-	}
-	if err := json.Unmarshal(data, &report); err != nil {
-		return fmt.Errorf("report.json: %w", err)
-	}
-	if report.Verdict == "incomplete" {
-		return errors.New("the audit is incomplete")
-	}
+	defer file.Close()
 	reported := map[string]bool{}
-	for _, v := range report.Violations {
-		reported[v.Hostname+" "+v.Process] = true
+	verdict := ""
+	for d := json.NewDecoder(file); ; {
+		var line struct{ Verdict, Hostname, Process string }
+		if err := d.Decode(&line); err == io.EOF {
+			break
+		} else if err != nil {
+			return fmt.Errorf("report.json: %w", err)
+		}
+		if line.Verdict != "" {
+			verdict = line.Verdict
+		} else {
+			reported[line.Hostname+" "+line.Process] = true
+		}
+	}
+	if verdict != "clean" && verdict != "violations" {
+		return fmt.Errorf("the audit did not finish, its verdict is %q", verdict)
 	}
 	failed := false
 	for _, name := range hostnames {

@@ -1,4 +1,5 @@
-# Audits every container on each node. The report is printed when it stops:
+# Audits every container on each node. Violations are printed while it runs, the result
+# when it stops:
 #   kubectl logs -f <pod>             (in another terminal)
 #   kubectl delete -f daemonset.yaml
 apiVersion: apps/v1

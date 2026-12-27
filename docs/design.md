@@ -107,8 +107,17 @@ with an error if it is not in such a cgroup.
 
 ### 4. No event is lost
 
-A repeated operation is sent to user space only once. Operations that other
-processes perform during the self-test are therefore kept for the report.
+A repeated operation is sent to user space only once, and counted in the kernel.
+Operations that other processes perform during the self-test are therefore kept for the
+report. Once an operation has been printed, its counter is removed, so that a long audit
+does not fill the table of counters. The next time, the operation is sent again and
+recognized as known.
+
+While the audit runs, an operation that is about to be taken back (see condition 3) looks
+like a violation. rofs-audit therefore reads how often an operation was started, waits
+for a second, and then reads how often it was taken back. If the first number is higher,
+at least one was a violation, and it is printed. If the same operation is repeated so fast
+that this cannot be decided, it is printed at the end.
 
 A full event buffer and skipped hook calls are both counted by the kernel. If
 either count is not zero, the result is `INCOMPLETE` and the exit code is 2.

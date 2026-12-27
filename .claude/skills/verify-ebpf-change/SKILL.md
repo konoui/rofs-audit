@@ -22,7 +22,7 @@ Keep a binary from before the change (`git stash` or a worktree) for steps 2 and
 4. `test/mutations.sh`. For a new condition in the program, first add a mutation that
    breaks it. "nothing noticed it" means that a test is missing.
 5. `test/containers.sh docker compose run --rm -T rofs-audit`, `test/sidecar.sh`,
-   `test/other-hosts.sh` and `test/kubernetes.sh` (needs kind).
+   `test/long-run.sh`, `test/other-hosts.sh` and `test/kubernetes.sh` (needs kind).
 6. `test/overhead.sh <old binary>`, with nothing else running.
 
 ## Judging the output of compare.sh

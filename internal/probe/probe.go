@@ -62,8 +62,8 @@ type rawEvent struct {
 // ID identifies an operation, however often it is repeated.
 type ID [2]uint64
 
-// Event is an operation that a read-only mount may refuse. It is reported once;
-// Probe.Count tells how often it would have.
+// Event is an operation that a read-only mount may refuse. There is one for each ID, and
+// another one after Forget. Probe.Count tells how often it would have been refused.
 type Event struct {
 	ID            ID
 	Cgroup        uint64
@@ -216,14 +216,28 @@ func (p *Probe) Drain(f func(Event)) error {
 	}
 }
 
-// Count returns how often a read-only mount would have refused an operation so
-// far. It is 0 if there never was anything to write.
-func (p *Probe) Count(id ID) uint64 {
-	var n struct{ Total, Harmless uint64 }
-	if err := p.coll.Maps["counts"].Lookup(id, &n); err != nil {
-		return 1 // the map was full; the operation is reported once per event
+// Counter tells how often an operation was performed, and for how many of these there
+// was nothing to write after all.
+type Counter struct{ Total, Harmless uint64 }
+
+// Refused returns how often a read-only mount would have refused the operation.
+func (c Counter) Refused() uint64 { return c.Total - min(c.Total, c.Harmless) }
+
+// Count returns the counter of an operation.
+func (p *Probe) Count(id ID) Counter {
+	var c Counter
+	if err := p.coll.Maps["counts"].Lookup(id, &c); err != nil {
+		return Counter{Total: 1} // the map was full; the operation is reported once per event
 	}
-	return n.Total - min(n.Total, n.Harmless)
+	return c
+}
+
+// Forget removes the counters of operations. If one of them happens again, there is
+// another event.
+func (p *Probe) Forget(ids []ID) {
+	for _, id := range ids {
+		_ = p.coll.Maps["counts"].Delete(id) // it may be gone already
+	}
 }
 
 // Lost returns how many operations went unrecorded, because the event buffer

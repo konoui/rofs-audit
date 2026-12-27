@@ -122,6 +122,10 @@ jobs:
         timeout-minutes: 2
         if: ${{ !cancelled() }}
         run: test/sidecar.sh -v /boot:/boot:ro
+      - name: Audit for longer
+        timeout-minutes: 2
+        if: ${{ !cancelled() }}
+        run: test/long-run.sh -v /boot:/boot:ro
       - name: Audit containers on unusual hosts
         timeout-minutes: 3
         if: ${{ !cancelled() }}

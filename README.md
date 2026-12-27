@@ -16,11 +16,13 @@ The setting is called `readOnlyRootFilesystem` in Kubernetes,
 ```console
 $ sudo ./rofs-audit run
 Self-test passed. Auditing; start the containers now.
-^C
 CONTAINER     HOSTNAME  PID  PROCESS   EXECUTABLE    PARENT    OPERATION  PATH           COUNT
 0123456789ab  web-1     131  busybox   /bin/busybox  start.sh  chmod      /etc/app.conf  1
 0123456789ab  web-1     129  start.sh  /bin/busybox  sh        openat     /etc/app.conf  1
 0123456789ab  web-1     130  busybox   /bin/busybox  start.sh  mkdir      /tmp/cache     1
+^C
+Directories with these operations:
+  0123456789ab  web-1  /etc /tmp
 
 VIOLATIONS: the operations above would fail on a read-only root filesystem. Check whether the application can do without them, or give them a writable volume.
 ```
@@ -63,7 +65,8 @@ sudo ./rofs-audit check
 
 ### `rofs-audit run`
 
-Runs the self-test, then audits until Ctrl-C (or `SIGTERM`) and prints the report.
+Runs the self-test, then audits until Ctrl-C (or `SIGTERM`). Violations are printed while
+it runs, the result at the end.
 Start it before the containers.
 
 | Option | Description |
@@ -71,7 +74,9 @@ Start it before the containers.
 | `--duration <time>` | Stop after this long, for example `30m` or `1h`. Default: until interrupted |
 | `--container <text>` | Only report containers whose ID or hostname contains this text. Operations that cannot be assigned to a container are still reported |
 | `--sidecar` | Only audit the Kubernetes pod or ECS task that rofs-audit runs in |
-| `--json` | Print the report as JSON |
+| `--json` | Print the report as JSON, one object per line |
+| `--flush-interval <time>` | Print new violations this often. Default: `5s`, at least `1s` |
+| `--flush-size <number>` | Print them earlier if there are this many new operations. Default: 1000 |
 | `--selftest-dir <dir>` | Writable directory for the self-test, for example on an `emptyDir` volume. Default: chosen automatically |
 
 ```sh
@@ -79,8 +84,8 @@ sudo ./rofs-audit run --duration 1h --json > report.json
 sudo ./rofs-audit run --container 0123abcd
 ```
 
-In the JSON report, `verdict` is `clean`, `violations` or `incomplete`, and
-`violations` lists the operations.
+With `--json`, each violation is one line. The last line has a `verdict`, which is
+`clean`, `violations` or `incomplete`. If it is missing, the audit did not finish.
 
 ### Running in a container
 
@@ -102,7 +107,7 @@ docker compose run --rm check
 
 If the host has no `/proc/config.gz`, add `-v /boot:/boot:ro` after `--rm`.
 
-`run` needs at least 64 MB of memory. `check` needs `CAP_SYS_ADMIN` because it mounts
+`run` needs 128 MB of memory. `check` needs `CAP_SYS_ADMIN` because it mounts
 filesystems. compose.yaml turns seccomp off for rofs-audit so that the self-test can
 use io_uring, which it skips otherwise. The audited containers need no changes.
 
@@ -124,15 +129,19 @@ docker build -t <image> -f examples/Dockerfile .
 - [examples/sidecar.yaml](examples/sidecar.yaml) audits a single pod. It needs
   Kubernetes 1.29 or later.
 
-The report is printed when rofs-audit stops and is deleted with its pod. Each example
-says how to read it.
+The report is in the log of rofs-audit, which is deleted with its pod. Each example says
+how to read it.
 
 ### Reading the report
 
 Repeated operations are combined into one line. `PID` is the host PID of the first
 process that performed the operation, and `PROCESS` is its thread name. In
-Kubernetes, `HOSTNAME` is usually the name of the pod. For writes to a file, `COUNT`
-is the number of times it was opened, not the number of writes.
+Kubernetes, `HOSTNAME` is usually the name of the pod. `COUNT` is how often the operation
+had happened when the line was printed. For writes to a file, this is the number of times
+it was opened, not the number of writes.
+
+If an application uses more than 100 names in a directory, or 1000 including the
+directories below it, the others are combined into one line, for example `/tmp/*`.
 
 The report contains file paths and process names, but no file contents or
 command-line arguments.

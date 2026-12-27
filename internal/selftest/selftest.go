@@ -179,7 +179,7 @@ func Run(p *probe.Probe, full bool, wanted string, other func(probe.Event)) ([]R
 	overlay := dir == "" || rootIsOverlayfs()
 	pass := func(i int, e probe.Event) bool {
 		inReport := !report.Ignored(e) && (e.ContainerRoot || !overlay)
-		return p.Count(e.ID) > 0 && (inReport || hooksOnly && results[i].Op != rootfsUnlink)
+		return p.Count(e.ID).Refused() > 0 && (inReport || hooksOnly && results[i].Op != rootfsUnlink)
 	}
 	var pid uint32              // the worker's, as seen by the host
 	threads := map[string]int{} // operations by the kernel thread that performs them

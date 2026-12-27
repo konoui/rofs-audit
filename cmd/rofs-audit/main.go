@@ -7,7 +7,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -132,6 +131,8 @@ type auditOptions struct {
 	container   string
 	sidecar     bool
 	json        bool
+	interval    time.Duration
+	size        int
 	selftestDir string
 }
 
@@ -141,7 +142,9 @@ func auditFlags() (*flag.FlagSet, *auditOptions) {
 	f.DurationVar(&o.duration, "duration", 0, "stop after this long (default: until interrupted)")
 	f.StringVar(&o.container, "container", "", "only report containers whose ID or hostname contains this text")
 	f.BoolVar(&o.sidecar, "sidecar", false, "only audit the Kubernetes pod or ECS task that rofs-audit runs in")
-	f.BoolVar(&o.json, "json", false, "print the report as JSON")
+	f.BoolVar(&o.json, "json", false, "print the report as JSON, one object per line")
+	f.DurationVar(&o.interval, "flush-interval", 5*time.Second, "print new violations this often")
+	f.IntVar(&o.size, "flush-size", 1000, "print new violations earlier if there are this many new operations")
 	f.StringVar(&o.selftestDir, "selftest-dir", "", "writable directory for the self-test (default: chosen automatically)")
 	return f, o
 }
@@ -154,6 +157,9 @@ func audit(args []string) int {
 	if flags.NArg() > 0 {
 		return fail(fmt.Errorf("unexpected argument %q", flags.Arg(0)))
 	}
+	if opts.interval < time.Second || opts.size < 1 {
+		return fail(errors.New("--flush-interval must be at least 1s, and --flush-size at least 1"))
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -165,7 +171,7 @@ func audit(args []string) int {
 	warnNewKernel()
 	const cgroups = "/sys/fs/cgroup"
 	found := cgroup.HasContainer(cgroups, opts.container)
-	rep := report.New(opts.container)
+	rep := report.New(opts.container, p)
 	results, err := selftest.Run(p, false, opts.selftestDir, rep.Add)
 	if err != nil {
 		return fail(err)
@@ -190,13 +196,16 @@ func audit(args []string) int {
 		ctx, cancel = context.WithTimeout(ctx, opts.duration)
 		defer cancel()
 	}
-	if err := collect(ctx, p, rep); err != nil {
+	out := report.NewWriter(os.Stdout, opts.json)
+	if err := collect(ctx, p, rep, out, opts); err != nil {
 		return fail(err)
 	}
 	lossErr := lossError(p)
 	rep.Complete = lossErr == nil
-	rep.Count(p.Count)
-	if err := write(rep, opts.json, os.Stdout); err != nil {
+	if err := out.Entries(rep.Take(true)); err != nil {
+		return fail(err)
+	}
+	if err := out.Result(rep); err != nil {
 		return fail(err)
 	}
 	if !found && !rep.SawContainer() && !cgroup.HasContainer(cgroups, opts.container) {
@@ -235,25 +244,41 @@ func warnNoContainer(filter string) {
 }
 
 // collect adds events to rep until ctx ends, then stops recording and reads
-// whatever is still buffered.
-func collect(ctx context.Context, p *probe.Probe, rep *report.Report) error {
-	stopErr := make(chan error, 1)
+// whatever is still buffered. Meanwhile it prints what it finds.
+func collect(ctx context.Context, p *probe.Probe, rep *report.Report, out report.Writer, opts *auditOptions) error {
+	stopped := make(chan error, 1)
 	go func() {
-		<-ctx.Done()
-		stopErr <- errors.Join(p.Detach(), p.Flush())
+		err := flushRegularly(ctx, p, rep, out, opts)
+		stopped <- errors.Join(err, p.Detach(), p.Flush())
 	}()
 	if err := p.Drain(rep.Add); err != nil {
 		return err
 	}
-	if ctx.Err() == nil {
-		return errors.New("events were not read until the end of the audit")
-	}
-	return <-stopErr
+	return <-stopped
 }
 
-func write(rep *report.Report, asJSON bool, w io.Writer) error {
-	if asJSON {
-		return rep.WriteJSON(w)
+func flushRegularly(ctx context.Context, p *probe.Probe, rep *report.Report, out report.Writer, opts *auditOptions) error {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	last, lost := time.Now(), false
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-tick.C:
+		}
+		if !lost {
+			if err := lossError(p); err != nil {
+				lost = true
+				fmt.Fprintln(os.Stderr, "rofs-audit: warning:", err)
+			}
+		}
+		if time.Since(last) < opts.interval && rep.Added() < opts.size {
+			continue
+		}
+		last = time.Now()
+		if err := out.Entries(rep.Take(false)); err != nil {
+			return err
+		}
 	}
-	return rep.WriteText(w)
 }
