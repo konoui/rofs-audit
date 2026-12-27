@@ -29,8 +29,13 @@ audit 1 alpine sh -c 'mkdir /made && echo x >/etc/written'
 grep -q ' /made ' report.txt
 grep -q ' /etc/written ' report.txt
 
-# Neither mkdir nor flock changes the root filesystem, because everything exists.
+# Neither mkdir nor flock changes the root filesystem, because everything exists. One
+# container already does this when the audit starts, and still when it ends.
+docker run -d --name busy alpine sh -c 'while :; do mkdir -p /usr/lib; usleep 5000; done' >/dev/null
+trap 'docker rm -f busy >/dev/null' EXIT
 audit 0 --tmpfs /data alpine sh -c 'mkdir -p /usr/local/bin /data/new && flock /etc/passwd echo x >/data/file'
+docker rm -f busy >/dev/null
+trap - EXIT
 
 # Docker's default seccomp profile forbids io_uring, Kubernetes by default does not.
 audit 1 --security-opt seccomp=unconfined -v "$PWD/uringmkdir:/uringmkdir:ro" alpine /uringmkdir /uring

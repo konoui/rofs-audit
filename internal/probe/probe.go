@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -89,7 +90,12 @@ type Probe struct {
 }
 
 // hooks lists the programs that record operations. No call of them may be skipped.
-var hooks = []string{"want_write", "want_write_file", "open_write", "access_write"}
+// open_write also settles what want_write records, so it is attached before it.
+var hooks = []string{"open_write", "want_write", "want_write_file", "access_write"}
+
+// settlers lists the programs that only settle. While one of them is missing,
+// harmless operations are reported, so they are attached first and detached last.
+var settlers = []string{"mkdir_done", "mkdirat_done"}
 
 // Start checks the kernel, loads the programs and attaches every hook. It
 // fails if any of this is not possible: a partial audit is never started.
@@ -142,9 +148,10 @@ func (p *Probe) attach(ownPodOnly bool) error {
 	if p.reader, err = ringbuf.NewReader(p.coll.Maps["events"]); err != nil {
 		return fmt.Errorf("open the event buffer: %w", err)
 	}
-	for name, program := range p.coll.Programs {
-		if program.Type() != ebpf.Tracing {
-			continue // run from here
+	for _, name := range slices.Concat(settlers, hooks) {
+		program := p.coll.Programs[name]
+		if program == nil {
+			continue // arm64 has no mkdir()
 		}
 		l, err := link.AttachTracing(link.TracingOptions{Program: program})
 		if err != nil {
@@ -235,7 +242,7 @@ func (p *Probe) Lost() (dropped, missed uint64, err error) {
 // Detach stops recording. Events already recorded can still be read.
 func (p *Probe) Detach() error {
 	var errs []error
-	for _, l := range p.links {
+	for _, l := range slices.Backward(p.links) {
 		errs = append(errs, l.Close())
 	}
 	p.links = nil

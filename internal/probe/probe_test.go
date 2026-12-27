@@ -2,6 +2,7 @@ package probe
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/cilium/ebpf"
@@ -45,6 +46,27 @@ func TestRawEventMatchesObjects(t *testing.T) {
 			if uintptr(m.Offset.Bytes()) != f.Offset || uintptr(size) != f.Type.Size() {
 				t.Errorf("%s: %s does not match rawEvent.%s", name, m.Name, f.Name)
 			}
+		}
+	}
+}
+
+func TestEveryTracingProgramIsAttached(t *testing.T) {
+	for name, missing := range map[string][]string{"audit_amd64.o": nil, "audit_arm64.o": {"mkdir_done"}} {
+		spec, err := ebpf.LoadCollectionSpec(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, p := range spec.Programs {
+			if p.Type == ebpf.Tracing {
+				got = append(got, p.Name)
+			}
+		}
+		want := slices.DeleteFunc(slices.Concat(settlers, hooks), func(n string) bool { return slices.Contains(missing, n) })
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s has the programs %v, attached are %v", name, got, want)
 		}
 	}
 }
