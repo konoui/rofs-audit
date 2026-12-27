@@ -105,8 +105,9 @@ func containerOf(e probe.Event) container {
 // matches the filter. This includes the runtime starting it.
 func (r *Report) SawContainer() bool { return r.saw }
 
-// Count fills in how often each operation happened. The hooks overlap for
-// some operations, so this is the highest count of one hook, not the sum.
+// Count fills in how often each operation would have failed; those that never
+// would are left out. The hooks overlap for some operations, so this is the
+// highest count of one hook, not the sum.
 func (r *Report) Count(count func(probe.ID) uint64) {
 	for _, g := range r.groups {
 		g.count = 0
@@ -123,7 +124,7 @@ func (r *Report) HasViolations() bool { return len(r.Entries()) > 0 }
 func (r *Report) Entries() []Entry {
 	out := make([]Entry, 0, len(r.groups))
 	for k, g := range r.groups {
-		if r.matched[k.container] {
+		if r.matched[k.container] && g.count > 0 {
 			out = append(out, Entry{k.container, k.hostname, g.pid, k.process, k.executable, k.parent, k.operation, k.path, g.count})
 		}
 	}

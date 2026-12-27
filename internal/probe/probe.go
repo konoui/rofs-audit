@@ -62,8 +62,8 @@ type rawEvent struct {
 // ID identifies an operation, however often it is repeated.
 type ID [2]uint64
 
-// Event is an operation that a read-only mount would have refused. It is
-// reported once; Probe.Count tells how often it happened.
+// Event is an operation that a read-only mount may refuse. It is reported once;
+// Probe.Count tells how often it would have.
 type Event struct {
 	ID            ID
 	Cgroup        uint64
@@ -87,8 +87,8 @@ type Probe struct {
 	record ringbuf.Record // reused by Drain
 }
 
-// programs lists every hook. All of them must attach.
-var programs = []string{"want_write", "want_write_file", "open_write", "access_write"}
+// hooks lists the programs that record operations. No call of them may be skipped.
+var hooks = []string{"want_write", "want_write_file", "open_write", "access_write"}
 
 // Start checks the kernel, loads the programs and attaches every hook. It
 // fails if any of this is not possible: a partial audit is never started.
@@ -141,8 +141,11 @@ func (p *Probe) attach(ownPodOnly bool) error {
 	if p.reader, err = ringbuf.NewReader(p.coll.Maps["events"]); err != nil {
 		return fmt.Errorf("open the event buffer: %w", err)
 	}
-	for _, name := range programs {
-		l, err := link.AttachTracing(link.TracingOptions{Program: p.coll.Programs[name]})
+	for name, program := range p.coll.Programs {
+		if program.Type() != ebpf.Tracing {
+			continue // run from here
+		}
+		l, err := link.AttachTracing(link.TracingOptions{Program: program})
 		if err != nil {
 			return fmt.Errorf("attach %s: %w", name, err)
 		}
@@ -197,13 +200,14 @@ func (p *Probe) Drain(f func(Event)) error {
 	}
 }
 
-// Count returns how often an operation happened so far.
+// Count returns how often a read-only mount would have refused an operation so
+// far. It is 0 if there never was anything to write.
 func (p *Probe) Count(id ID) uint64 {
-	var n uint64
+	var n struct{ Total, Harmless uint64 }
 	if err := p.coll.Maps["counts"].Lookup(id, &n); err != nil {
 		return 1 // the map was full; the operation is reported once per event
 	}
-	return n
+	return n.Total - min(n.Total, n.Harmless)
 }
 
 // Lost returns how many operations went unrecorded, because the event buffer
@@ -213,7 +217,7 @@ func (p *Probe) Lost() (dropped, missed uint64, err error) {
 	if err := p.coll.Maps["dropped"].Lookup(uint32(0), &dropped); err != nil {
 		return 0, 0, fmt.Errorf("read the drop counter: %w", err)
 	}
-	for _, name := range programs {
+	for _, name := range hooks {
 		s, err := p.coll.Programs[name].Stats()
 		if err != nil {
 			return 0, 0, fmt.Errorf("read the miss counter of %s: %w", name, err)

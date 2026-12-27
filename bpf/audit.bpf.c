@@ -13,6 +13,10 @@
 
 #define OVERLAYFS_MAGIC 0x794c7630
 #define FMODE_WRITE 0x2
+#define FMODE_CREATED 0x100000
+#define O_CREAT 0100
+#define O_TRUNC 01000
+#define EEXIST 17
 #define MAY_WRITE 0x2
 #define MAY_ACCESS 0x10
 #define AT_FDCWD -100
@@ -38,7 +42,7 @@ struct dentry { struct dentry *d_parent; struct qstr d_name; struct super_block 
 struct vfsmount { struct super_block *mnt_sb; };
 struct mount { struct mount *mnt_parent; struct vfsmount mnt; };
 struct path { struct vfsmount *mnt; struct dentry *dentry; };
-struct file { unsigned int f_mode; struct path f_path; struct inode *f_inode; };
+struct file { unsigned int f_mode, f_flags; struct path f_path; struct inode *f_inode; };
 struct fdtable { unsigned int max_fds; struct file **fd; };
 struct files_struct { struct fdtable *fdt; };
 struct fs_struct { struct path root; struct path pwd; };
@@ -61,12 +65,17 @@ struct task_struct {
 };
 #if defined(__TARGET_ARCH_x86)
 struct pt_regs { unsigned long r10, dx, si, di, orig_ax; };
+#define NR_BIND 49
 #elif defined(__TARGET_ARCH_arm64)
 struct pt_regs { unsigned long regs[31]; unsigned long orig_x0; int syscallno; };
+#define NR_BIND 200
 #endif
 #pragma clang attribute pop
 
-enum hook { HOOK_WANT_WRITE = 1, HOOK_WANT_WRITE_FILE, HOOK_OPEN_WRITE, HOOK_ACCESS, HOOK_MAX };
+enum hook {
+	HOOK_WANT_WRITE = 1, HOOK_WANT_WRITE_FILE, HOOK_OPEN_WRITE, HOOK_ACCESS,
+	HOOK_MKDIR_DONE, HOOK_MKDIRAT_DONE, HOOK_MAX
+};
 
 struct cgroup_path {
 	__u32 used;      // entries in name[], deepest first, without the root
@@ -108,13 +117,24 @@ struct {
 	__uint(max_entries, 32 << 20);
 } events SEC(".maps");
 
-// How often each operation happened, by the hash of its event.
+// How often each operation happened, by the hash of its event, and how often a
+// read-only mount would not have made a difference.
+struct count { __u64 total, harmless; };
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 1 << 17);
 	__type(key, __u64[2]);
-	__type(value, __u64);
+	__type(value, struct count);
 } counts SEC(".maps");
+
+// The last call of mnt_want_write() by each task, until settle() is called.
+struct pending { __u64 id[2]; struct super_block *sb; };
+struct {
+	__uint(type, BPF_MAP_TYPE_TASK_STORAGE);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__type(key, int);
+	__type(value, struct pending);
+} pending SEC(".maps");
 
 // Events are too large for the stack. Each hook has its own slot, because
 // the kernel never runs one program twice at a time on a CPU, but may run
@@ -223,8 +243,17 @@ static __always_inline void describe(struct event *e, struct task_struct *task, 
 	struct syscall_args *a = nr < MAX_SYSCALLS ? bpf_map_lookup_elem(&syscalls, &nr) : 0;
 	if (!a || (!a->path && !a->dirfd))
 		return;
-	if (a->path)
-		bpf_probe_read_user_str(e->arg, PATH_LEN, (void *)syscall_arg(regs, a->path));
+	if (a->path) {
+		unsigned long path = syscall_arg(regs, a->path);
+		__u32 size = PATH_LEN;
+		if (nr == NR_BIND) { // the path follows the address family and may lack the final 0
+			path += 2;
+			size = syscall_arg(regs, 3) - 1;
+			if (size > PATH_LEN)
+				size = PATH_LEN;
+		}
+		bpf_probe_read_user_str(e->arg, size, (void *)path);
+	}
 	if (e->arg[0] == '/')
 		return;
 	int dirfd = a->dirfd ? (int)syscall_arg(regs, a->dirfd) : AT_FDCWD;
@@ -340,20 +369,15 @@ static __always_inline struct cgroup *runtime_of(struct task_struct *task)
 	return 0;
 }
 
-static __always_inline int record(struct super_block *sb, __u32 hook, struct dentry *file)
+// Fills in everything that identifies the operation, and id. Returns the cgroup of
+// the runtime, see runtime_of().
+static __always_inline struct cgroup *identify(struct event *e, struct task_struct *task,
+					       struct super_block *sb, __u32 hook, struct dentry *file)
 {
-	if (out_of_scope())
-		return 0;
-	struct event *e = bpf_map_lookup_elem(&scratch, &hook);
-	if (!e) {
-		count_drop();
-		return 0;
-	}
 	__u64 *words = (__u64 *)e;
 	for (int i = 0; i < EVENT_WORDS; i++)
 		*(volatile __u64 *)&words[i] = 0; // volatile: BPF has no memset()
 
-	struct task_struct *task = bpf_get_current_task_btf();
 	e->cgroup = bpf_get_current_cgroup_id();
 	e->dev = BPF_CORE_READ(sb, s_dev);
 	e->hook = hook;
@@ -378,13 +402,36 @@ static __always_inline int record(struct super_block *sb, __u32 hook, struct den
 	}
 	e->id[0] = h0;
 	e->id[1] = h1;
+	return runtime;
+}
 
-	__u64 one = 1;
-	__u64 *n = bpf_map_lookup_elem(&counts, &e->id);
+static __always_inline int record(struct super_block *sb, __u32 hook, struct dentry *file)
+{
+	if (out_of_scope())
+		return 0;
+	struct event *e = bpf_map_lookup_elem(&scratch, &hook);
+	if (!e) {
+		count_drop();
+		return 0;
+	}
+	struct task_struct *task = bpf_get_current_task_btf();
+	struct cgroup *runtime = identify(e, task, sb, hook, file);
+
+	if (hook == HOOK_WANT_WRITE) {
+		struct pending *p = bpf_task_storage_get(&pending, task, 0, BPF_LOCAL_STORAGE_GET_F_CREATE);
+		if (p) {
+			p->id[0] = e->id[0];
+			p->id[1] = e->id[1];
+			p->sb = sb;
+		}
+	}
+
+	struct count one = {.total = 1};
+	struct count *n = bpf_map_lookup_elem(&counts, &e->id);
 	if (!n && bpf_map_update_elem(&counts, &e->id, &one, BPF_NOEXIST))
 		n = bpf_map_lookup_elem(&counts, &e->id); // another CPU was first, or the map is full
 	if (n) {
-		__sync_fetch_and_add(n, 1);
+		__sync_fetch_and_add(&n->total, 1);
 		return 0;
 	}
 	__u64 id = bpf_get_current_pid_tgid();
@@ -397,6 +444,31 @@ static __always_inline int record(struct super_block *sb, __u32 hook, struct den
 	if (bpf_ringbuf_output(&events, e, sizeof(*e), 0))
 		count_drop();
 	return 0;
+}
+
+// The kernel calls mnt_want_write() before it knows whether there is anything to
+// write. This is called once it does. If harmless is set, a read-only mount would have
+// had the same result, and the call no longer counts. It has to be the same operation:
+// the last call may belong to an earlier one. In any doubt, the call still counts.
+static __always_inline void settle(__u32 slot, int harmless)
+{
+	struct task_struct *task = bpf_get_current_task_btf();
+	struct pending *p = bpf_task_storage_get(&pending, task, 0, 0);
+	if (!p || !p->sb)
+		return;
+	struct super_block *sb = p->sb;
+	p->sb = 0;
+	if (!harmless)
+		return;
+	struct event *e = bpf_map_lookup_elem(&scratch, &slot);
+	if (!e)
+		return;
+	identify(e, task, sb, HOOK_WANT_WRITE, 0);
+	if (e->id[0] != p->id[0] || e->id[1] != p->id[1])
+		return;
+	struct count *n = bpf_map_lookup_elem(&counts, &p->id);
+	if (n)
+		__sync_fetch_and_add(&n->harmless, 1);
 }
 
 static __always_inline int is_special(struct inode *inode)
@@ -426,14 +498,21 @@ int BPF_PROG(want_write_file, struct file *file)
 }
 
 // open for writing. Device nodes, FIFOs and sockets stay writable on a
-// read-only mount, so they are skipped exactly as do_dentry_open() does.
+// read-only mount, so they are skipped exactly as do_dentry_open() does. With
+// O_CREAT, the file may exist already.
 SEC("fentry/security_file_open")
 int BPF_PROG(open_write, struct file *file)
 {
-	if (!(BPF_CORE_READ(file, f_mode) & FMODE_WRITE))
+	__u32 mode = BPF_CORE_READ(file, f_mode), flags = BPF_CORE_READ(file, f_flags);
+	if (!(mode & FMODE_WRITE) && !(flags & (O_CREAT | O_TRUNC)))
 		return 0;
 	struct super_block *sb = BPF_CORE_READ(file, f_path.mnt, mnt_sb);
-	if (BPF_CORE_READ(sb, s_magic) != OVERLAYFS_MAGIC || is_special(BPF_CORE_READ(file, f_inode)))
+	if (BPF_CORE_READ(sb, s_magic) != OVERLAYFS_MAGIC)
+		return 0;
+	int special = is_special(BPF_CORE_READ(file, f_inode));
+	int refused = !special && mode & FMODE_WRITE;
+	settle(HOOK_OPEN_WRITE, !refused && !(mode & FMODE_CREATED) && (special || !(flags & O_TRUNC)));
+	if (!refused)
 		return 0;
 	return record(sb, HOOK_OPEN_WRITE, BPF_CORE_READ(file, f_path.dentry));
 }
@@ -448,6 +527,26 @@ int BPF_PROG(access_write, struct inode *inode, int mask)
 	if (BPF_CORE_READ(sb, s_magic) != OVERLAYFS_MAGIC || is_special(inode))
 		return 0;
 	return record(sb, HOOK_ACCESS, 0);
+}
+
+// mkdir of something that exists fails with EEXIST on any mount. There is no hook
+// for this in between, so this is the end of the system call.
+#if defined(__TARGET_ARCH_x86)
+SEC("fexit/__x64_sys_mkdir")
+int BPF_PROG(mkdir_done, const struct pt_regs *regs, long ret)
+{
+	settle(HOOK_MKDIR_DONE, ret == -EEXIST);
+	return 0;
+}
+
+SEC("fexit/__x64_sys_mkdirat")
+#else
+SEC("fexit/__arm64_sys_mkdirat")
+#endif
+int BPF_PROG(mkdirat_done, const struct pt_regs *regs, long ret)
+{
+	settle(HOOK_MKDIRAT_DONE, ret == -EEXIST);
+	return 0;
 }
 
 char LICENSE[] SEC("license") = "Dual MIT/GPL";

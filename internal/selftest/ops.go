@@ -110,6 +110,7 @@ var ops = []op{
 	{"open_append", true, open(unix.O_WRONLY|unix.O_APPEND, "file")},
 	{"open_trunc", true, open(unix.O_RDONLY|unix.O_TRUNC, "file")},
 	{"open_creat_new", true, open(unix.O_CREAT|unix.O_WRONLY, "new")},
+	{"open_creat_read", true, open(unix.O_CREAT|unix.O_RDONLY, "new_read")},
 	{"open_creat_old", false, open(unix.O_CREAT|unix.O_RDONLY, "file")},
 	{"open_tmpfile", true, open(unix.O_TMPFILE|unix.O_RDWR, ".")},
 	{"open_fifo", false, open(unix.O_RDWR, "fifo")},
@@ -127,6 +128,13 @@ var ops = []op{
 	{"mkfifo", true, func(d string) error { return unix.Mkfifo(filepath.Join(d, "newfifo"), 0o644) }},
 	{"unlink", true, func(d string) error { return unix.Unlink(filepath.Join(d, "unlink")) }},
 	{"unlink_missing", true, func(d string) error { return unix.Unlink(filepath.Join(d, "missing")) }},
+	// The harmless operations that follow must not hide the first one.
+	{"unlink_then_exists", true, func(d string) error {
+		err := unix.Unlink(filepath.Join(d, "missing"))
+		_ = unix.Mkdir("/", 0o755)
+		_ = open(unix.O_CREAT|unix.O_RDONLY, "file")(d)
+		return err
+	}},
 	{"rename", true, func(d string) error { return unix.Rename(filepath.Join(d, "rename"), filepath.Join(d, "renamed")) }},
 	{"rename2", true, func(d string) error {
 		return unix.Renameat2(unix.AT_FDCWD, filepath.Join(d, "rename2"), unix.AT_FDCWD, filepath.Join(d, "renamed2"), unix.RENAME_NOREPLACE)

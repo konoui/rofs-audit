@@ -77,7 +77,9 @@ func overlayDir() string {
 // what the report says, the event must show that the process has the overlayfs
 // as its root: that is what tells an application from the container runtime if
 // the container is not recognized by its cgroup.
-func reported(e probe.Event) bool { return e.ContainerRoot && !report.Ignored(e) }
+func reported(p *probe.Probe, e probe.Event) bool {
+	return e.ContainerRoot && !report.Ignored(e) && p.Count(e.ID) > 0
+}
 
 // Run executes the self-test against a started probe. It fails if the audit
 // missed an operation that the read-only mount refused.
@@ -140,7 +142,7 @@ func Run(p *probe.Probe, full bool, other func(probe.Event)) ([]Result, error) {
 			continue
 		} else if strings.HasPrefix(name, uringMark) {
 			threads[uring.WorkerName(e.TID)] = i
-		} else if reported(e) {
+		} else if reported(p, e) {
 			recorded[i] = true
 		}
 	}
@@ -150,7 +152,7 @@ func Run(p *probe.Probe, full bool, other func(probe.Event)) ([]Result, error) {
 		}
 		if e.PID != pid {
 			other(e)
-		} else if i, ok := threads[e.Comm]; ok && reported(e) {
+		} else if i, ok := threads[e.Comm]; ok && reported(p, e) {
 			recorded[i] = true
 		}
 	}

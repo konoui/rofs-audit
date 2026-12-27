@@ -29,7 +29,8 @@ audit 1 alpine sh -c 'mkdir /made && echo x >/etc/written'
 grep -q ' /made ' report.txt
 grep -q ' /etc/written ' report.txt
 
-audit 0 --tmpfs /data alpine sh -c 'cat /etc/hostname && echo x >/data/file'
+# Neither mkdir nor flock changes the root filesystem, because everything exists.
+audit 0 --tmpfs /data alpine sh -c 'mkdir -p /usr/local/bin /data/new && flock /etc/passwd echo x >/data/file'
 
 # Docker's default seccomp profile forbids io_uring, Kubernetes by default does not.
 audit 1 --security-opt seccomp=unconfined -v "$PWD/uringmkdir:/uringmkdir:ro" alpine /uringmkdir /uring

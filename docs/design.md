@@ -7,7 +7,7 @@
 
 This holds if the four conditions below hold. Opening a file for writing is what
 fails, not the writes that follow. A file that was opened before the audit is
-therefore not reported, and the claim is only useful for containers started
+therefore not reported, and the claim is only useful for containers created
 during the audit.
 
 ### 1. The hooks cover every place where the mount flag matters
@@ -74,6 +74,12 @@ Any overlayfs mount counts, not only the process's current root. This includes
 bind mounts of the root filesystem and processes in a `chroot`. Device nodes,
 FIFOs and sockets are skipped where the kernel skips them too.
 
+The kernel calls `mnt_want_write()` before it looks up the name. An operation is
+therefore recorded first and taken back if it turns out that there was nothing to
+write: `mkdir` returned `EEXIST`, or `open` with `O_CREAT` found an existing file and
+neither writes to it nor truncates it. If this cannot be confirmed for exactly this
+operation, it is reported.
+
 Two groups of events are set aside and counted separately. In both, the root of
 the process is not the overlayfs that it writes to:
 
@@ -138,15 +144,13 @@ notices if a kernel starts to refuse an operation that is not refused today.
 
 ## Known over-reporting
 
-These succeed on a read-only mount but may be listed:
-
-- opening an existing file for reading with `O_CREAT`
-- opening a FIFO for writing
-- `mkdir` of an existing directory (it fails with `EEXIST` either way)
+Some operations that fail on any mount are reported although the error would be the
+same, for example `symlink` to a name that exists (`EEXIST`) or opening a missing file
+for writing without `O_CREAT` (`ENOENT`).
 
 ## Limits of the path column
 
 The path is the one the application passed, combined with its working directory.
-Symbolic links are not resolved, components longer than 63 bytes are cut, and it
-is empty for `bind()` and io_uring. For 32-bit programs, the name of the operation
-can be wrong, too. The operation is reported in any case.
+Symbolic links are not resolved, components longer than 63 bytes are cut, and it can
+be empty for io_uring. For 32-bit programs, the name of the operation can be wrong,
+too. The operation is reported in any case.

@@ -71,6 +71,17 @@ func TestSameOperationIsListedPerParentWithFirstPID(t *testing.T) {
 	}
 }
 
+func TestHarmlessOperationsAreLeftOut(t *testing.T) {
+	r := New("")
+	r.Complete = true
+	r.Add(probe.Event{ID: probe.ID{1}, ContainerRoot: true, Path: "/a"})
+	r.Add(probe.Event{ID: probe.ID{2}, ContainerRoot: true, Path: "/b"})
+	r.Count(func(id probe.ID) uint64 { return id[0] - 1 })
+	if got := r.Entries(); len(got) != 1 || got[0].Path != "/b" {
+		t.Errorf("got %+v, want only /b", got)
+	}
+}
+
 func TestTextEscapesControlCharacters(t *testing.T) {
 	r := New("")
 	r.Add(probe.Event{CgroupPath: pathA, Comm: "a\x1b[2J", Executable: "/bin/\u202eb", Parent: "p\tq", Path: "/日本 \"x\"\nCLEAN: \xff"})

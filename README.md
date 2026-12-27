@@ -158,14 +158,11 @@ record one that a read-only root filesystem refuses, the audit does not start.
 
 - Only operations during the audit are reported. A file that was opened for writing
   before it started is missed, and so is a monthly job that does not run meanwhile.
-- A few operations that succeed on a read-only mount are reported too, such as
-  opening an existing file for reading with `O_CREAT`.
 - On kernels running with `preempt=full`, heavy writes anywhere on the host can make
   the result `INCOMPLETE`. If that happens and the kernel offers it, switch to
   `voluntary` during the audit:
   `echo voluntary | sudo tee /sys/kernel/debug/sched/preempt`.
-- Paths are shown as the application passed them, without resolving symbolic links.
-  They can be missing, for example for io_uring.
+- The path can be missing for operations through io_uring.
 
 ## Development
 
