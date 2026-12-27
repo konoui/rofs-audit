@@ -69,6 +69,7 @@ struct task_struct {
 	struct fs_struct *fs;
 	struct files_struct *files;
 	struct mm_struct *mm;
+	struct nameidata *nameidata; // set while the kernel follows a path
 	struct task_struct *real_parent, *group_leader;
 	int tgid;
 	char comm[16];
@@ -611,9 +612,9 @@ int BPF_PROG(want_write_file, struct file *file)
 
 // open for writing. Device nodes, FIFOs and sockets stay writable on a
 // read-only mount, so they are skipped exactly as do_dentry_open() does. With
-// O_CREAT, the file may exist already, also on a volume that a symbolic link leads to.
-// Without O_CREAT, an open on another mount may not be the one of the application:
-// overlayfs opens files of its own, for example to rename one.
+// O_CREAT, the file may exist already. A symbolic link may also lead to another mount. If
+// no path is being followed there, the kernel opens a file for itself, as overlayfs does to
+// rename one.
 SEC("fentry/security_file_open")
 int BPF_PROG(open_write, struct file *file)
 {
@@ -623,7 +624,7 @@ int BPF_PROG(open_write, struct file *file)
 	struct vfsmount *mnt = BPF_CORE_READ(file, f_path.mnt);
 	int audited = is_mount_audited(mnt);
 	int writable = !audited || is_special(BPF_CORE_READ(file, f_inode));
-	if (audited || flags & O_CREAT)
+	if (audited || BPF_CORE_READ(bpf_get_current_task_btf(), nameidata))
 		settle(HOOK_OPEN_WRITE, writable || !(mode & (FMODE_WRITE | FMODE_CREATED) || flags & O_TRUNC));
 	if (writable || !(mode & FMODE_WRITE))
 		return 0;

@@ -86,9 +86,9 @@ fail if Docker or containerd changes one that is not in the list.
 
 The kernel calls `mnt_want_write()` before it looks up the name. An operation is
 therefore recorded first and taken back if it turns out that there was nothing to
-write: `mkdir` returned `EEXIST`, or `open` with `O_CREAT` found an existing file that is
-on a volume, or that it neither writes to nor truncates. If this cannot be confirmed for
-exactly this operation, it is reported.
+write: `mkdir` returned `EEXIST`, or `open` found an existing file that is on a volume, or
+that it neither writes to nor truncates. If this cannot be confirmed for exactly this
+operation, it is reported.
 
 Two groups of events are set aside and counted separately. In both, the process does
 not write to an overlayfs that is its root:
@@ -164,6 +164,9 @@ for writing without `O_CREAT` (`ENOENT`).
 
 `access(W_OK)` on a volume is reported if the volume is on the same filesystem as the
 root of the container. This is not possible with overlayfs.
+
+`open` with `O_CREAT` through a symbolic link is reported if both the link and an existing
+file that it leads to are in directories of the root filesystem.
 
 Writes to a volume that is a single file are reported if that file is called `hosts`,
 `hostname`, `resolv.conf` or `.containerenv` on the host, and so is `access(W_OK)` on any
