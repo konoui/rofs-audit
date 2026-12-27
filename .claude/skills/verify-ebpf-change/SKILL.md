@@ -33,6 +33,8 @@ Keep a binary from before the change (`git stash` or a worktree) for steps 2 and
 - `WRONG`: reported although it would succeed. Fix it if the kernel gives the program
   enough information. Otherwise describe it under "Known over-reporting" in
   `docs/design.md` and add it to `overReported()` in `test/fileops/main.go`.
+- `CHANGED`: a read-only root filesystem has another effect than `EROFS`. The audit relies on
+  this not happening. Find out in the kernel source why it does before anything else.
 - "fail in another way": expected, see `docs/design.md`.
 
 The script prints `SEED` and `COUNT`; the same values repeat a run.

@@ -3,8 +3,9 @@
 //
 //	fileops prepare <root> <count>              create the files that "run" uses
 //	fileops run <seed> <count>                  perform the operations, print how each one ended
-//	fileops compare <report> <name>=<file>...   check the report of rofs-audit against the output
-//	                                            of "run" on a read-only root filesystem
+//	fileops compare <report> <name>=<read-only>,<writable>...
+//	                                            check the report of rofs-audit against the output
+//	                                            of "run" on both kinds of root filesystems
 //	fileops bench <directory>                   measure how long it takes to open files
 //
 // Each operation first runs on each target. Then follow count random ones, with other
@@ -103,7 +104,11 @@ var ops = []op{
 	open("create read", unix.O_CREAT), open("create truncate", unix.O_WRONLY|unix.O_CREAT|unix.O_TRUNC),
 	open("create exclusive", unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL), open("tmpfile", unix.O_RDWR|unix.O_TMPFILE),
 	{"openat2 write", 0, []int{unix.RESOLVE_NO_SYMLINKS, unix.RESOLVE_BENEATH, unix.RESOLVE_NO_XDEV}, func(c call) error {
-		fd, err := unix.Openat2(c.at, c.target, &unix.OpenHow{Flags: unix.O_WRONLY | unix.O_NONBLOCK, Resolve: uint64(c.flags)})
+		how := unix.OpenHow{Flags: unix.O_WRONLY | unix.O_NONBLOCK, Resolve: uint64(c.flags)}
+		fd, err := unix.Openat2(c.at, c.target, &how)
+		for err == unix.EAGAIN { // something was renamed or mounted at the same time
+			fd, err = unix.Openat2(c.at, c.target, &how)
+		}
 		if err == nil {
 			unix.Close(fd)
 		}
@@ -320,6 +325,23 @@ func run(seed uint64, count int) error {
 	return out.Flush()
 }
 
+// outcomes reads the output of run.
+func outcomes(file string) ([][]string, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	var out [][]string
+	for line := range strings.Lines(string(data)) {
+		fields := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
+		if len(fields) != 4 {
+			return nil, fmt.Errorf("%s: unexpected line %q", file, line)
+		}
+		out = append(out, fields)
+	}
+	return out, nil
+}
+
 func compare(reportFile string, runs []string) error {
 	data, err := os.ReadFile(reportFile)
 	if err != nil {
@@ -341,18 +363,27 @@ func compare(reportFile string, runs []string) error {
 	}
 	failed := false
 	for _, r := range runs {
-		name, file, _ := strings.Cut(r, "=")
-		data, err := os.ReadFile(file)
+		name, files, _ := strings.Cut(r, "=")
+		readOnlyFile, writableFile, _ := strings.Cut(files, ",")
+		readOnly, err := outcomes(readOnlyFile)
 		if err != nil {
 			return err
 		}
+		writable, err := outcomes(writableFile)
+		if err != nil {
+			return err
+		}
+		if len(readOnly) != len(writable) {
+			return fmt.Errorf("%s: %d operations, but %d on a writable root filesystem", name, len(readOnly), len(writable))
+		}
 		var total, refused, missed, extra, other int
-		for line := range strings.Lines(string(data)) {
-			fields := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
-			if len(fields) != 4 {
-				return fmt.Errorf("%s: unexpected line %q", file, line)
-			}
+		for i, fields := range readOnly {
 			total++
+			// The audit relies on EROFS being the only difference.
+			if before := writable[i][2]; fields[2] != rofs && fields[2] != before {
+				failed = true
+				fmt.Printf("CHANGED: %s: %s: %s instead of %s on a read-only root filesystem\n", name, fields[1], fields[2], before)
+			}
 			inReport := reported[name+" "+fields[0]]
 			switch outcome := fields[2]; {
 			case outcome == rofs:

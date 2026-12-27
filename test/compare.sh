@@ -1,6 +1,7 @@
 #!/bin/bash
 # Performs the same file operations in containers with a read-only and with a writable
 # root filesystem. What fails with EROFS in the first has to be reported for the second.
+# Everything else has to end the same way in both.
 #
 #   test/compare.sh [arguments of docker run]
 #
@@ -52,4 +53,4 @@ docker stop $id >/dev/null
 docker logs $id 2>/dev/null >"$dir/report.json"
 
 docker run --rm -v "$dir:/dir:ro" $id /fileops compare /dir/report.json \
-  $(for name in "${names[@]}"; do echo "$name-$$=/dir/$name.read-only"; done)
+  $(for name in "${names[@]}"; do echo "$name-$$=/dir/$name.read-only,/dir/$name.writable"; done)
