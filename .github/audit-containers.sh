@@ -6,6 +6,7 @@ set -euo pipefail
 rofs_audit=("$@")
 
 docker pull -q alpine
+docker pull -q debian:stable-slim
 
 # audit <expected exit code> <arguments of docker run>
 audit() {
@@ -25,15 +26,28 @@ audit() {
   [ "$code" = "$expected" ]
 }
 
-audit 1 alpine sh -c 'mkdir /made && echo x >/etc/written'
-grep -q ' /made ' report.txt
-grep -q ' /etc/written ' report.txt
+# The mounts that --read-only changes. Besides the root, these are files that Docker
+# mounts; is_runtime_file() in bpf/audit.bpf.c has to know all of them.
+read_only() { docker run --rm "$@" alpine awk '$6 ~ /^ro/ {print $5}' /proc/self/mountinfo | sort; }
+changed=$(comm -13 <(read_only) <(read_only --read-only) | xargs)
+echo "--read-only changes: $changed"
+[ "$changed" = '/ /etc/hostname /etc/hosts /etc/resolv.conf' ]
 
-# Neither mkdir nor flock changes the root filesystem, because everything exists. One
-# container already does this when the audit starts, and still when it ends.
+# Debian, because "test -w" of Alpine does not ask the kernel.
+audit 1 debian:stable-slim sh -c 'mkdir /made && echo x >/etc/written
+  chmod 600 /etc/hosts; test -w /etc/hostname; truncate -c -s 0 /etc/resolv.conf'
+for path in /made /etc/written /etc/hosts /etc/hostname /etc/resolv.conf; do
+  grep -q " $path " report.txt || { echo "FAIL: $path was missed"; exit 1; }
+done
+
+# Neither mkdir nor flock changes the root filesystem, because everything exists, and
+# app.conf is a volume. One container already runs mkdir when the audit starts, and still
+# when it ends.
 docker run -d --name busy alpine sh -c 'while :; do mkdir -p /usr/lib; usleep 5000; done' >/dev/null
 trap 'docker rm -f busy >/dev/null' EXIT
-audit 0 --tmpfs /data alpine sh -c 'mkdir -p /usr/local/bin /data/new && flock /etc/passwd echo x >/data/file'
+touch app.conf
+audit 0 --tmpfs /data -v "$PWD/app.conf:/etc/app.conf" alpine sh -c '
+  mkdir -p /usr/local/bin /data/new && flock /etc/passwd echo x >/data/file && echo x >>/etc/app.conf'
 
 # Docker's default seccomp profile forbids io_uring, Kubernetes by default does not.
 audit 1 --security-opt seccomp=unconfined -v "$PWD/uringmkdir:/uringmkdir:ro" alpine /uringmkdir /uring

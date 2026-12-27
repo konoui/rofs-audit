@@ -1,5 +1,6 @@
 # Pods for audit-kubernetes.sh. Those named clean-* write nothing to their root
-# filesystem; the others create /srv/found, some of them from another root.
+# filesystem; the others create /srv/found, some of them from another root. write-dns
+# changes a file that containerd mounts.
 apiVersion: node.k8s.io/v1
 kind: RuntimeClass
 metadata: {name: crun}
@@ -27,6 +28,35 @@ spec:
   hostPID: true
   restartPolicy: Never
   containers: [{name: app, image: alpine:3, command: ["true"]}]
+---
+# /etc/hosts stays writable in Kubernetes
+apiVersion: v1
+kind: Pod
+metadata: {name: clean-mounts}
+spec:
+  restartPolicy: Never
+  containers:
+    - name: app
+      image: alpine:3
+      command: [sh, -ec, "echo '# x' >>/etc/hosts; chmod 644 /etc/hosts; cat /proc/self/mountinfo"]
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: clean-mounts-ro}
+spec:
+  restartPolicy: Never
+  containers:
+    - name: app
+      image: alpine:3
+      securityContext: {readOnlyRootFilesystem: true}
+      command: [sh, -ec, "echo '# x' >>/etc/hosts; chmod 644 /etc/hosts; cat /proc/self/mountinfo"]
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: write-dns}
+spec:
+  restartPolicy: Never
+  containers: [{name: app, image: alpine:3, command: [chmod, "644", /etc/resolv.conf]}]
 ---
 apiVersion: v1
 kind: Pod

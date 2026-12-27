@@ -36,11 +36,19 @@
 // Only the fields that are used; CO-RE relocates them for the running kernel.
 #pragma clang attribute push(__attribute__((preserve_access_index)), apply_to = record)
 struct super_block { __u32 s_dev; unsigned long s_magic; };
-struct inode { __u16 i_mode; struct super_block *i_sb; };
+struct hlist_node { struct hlist_node *next; };
+struct hlist_head { struct hlist_node *first; };
+struct inode { __u16 i_mode; struct super_block *i_sb; struct hlist_head i_dentry; };
 struct qstr { const unsigned char *name; };
-struct dentry { struct dentry *d_parent; struct qstr d_name; struct super_block *d_sb; };
+struct dentry {
+	struct dentry *d_parent;
+	struct qstr d_name;
+	struct inode *d_inode;
+	union { struct hlist_node d_alias; } d_u;
+};
+struct dentry___v7_1 { struct hlist_node d_alias; }; // no longer in d_u
 struct vfsmount { struct dentry *mnt_root; struct super_block *mnt_sb; };
-struct mount { struct mount *mnt_parent; struct vfsmount mnt; };
+struct mount { struct mount *mnt_parent; struct dentry *mnt_mountpoint; struct vfsmount mnt; };
 struct path { struct vfsmount *mnt; struct dentry *dentry; };
 struct file { unsigned int f_mode, f_flags; struct path f_path; struct inode *f_inode; };
 struct fdtable { unsigned int max_fds; struct file **fd; };
@@ -190,19 +198,40 @@ struct dentry *host_root; // root directory of the host
 __u32 self;               // process ID of rofs-audit, as seen by the host
 _Bool own_root_audited;   // whether rofs-audit runs in a container, or on an overlayfs
 
-// Every overlayfs is audited, and any other filesystem if it is the root of the task
-// but not of the host. mnt is 0 if it is not known; then it may also be another mount
-// of the filesystem that the root is on.
-static __always_inline int is_audited(struct super_block *sb, struct vfsmount *mnt)
+// Container runtimes mount these files from the host, each on its own, and read-only if
+// the root is. Only their name tells them from a volume. In Kubernetes, /etc/hosts stays
+// writable; that file is called etc-hosts on the host.
+static __always_inline int is_runtime_file(struct dentry *file)
+{
+	char name[16] = {};
+
+	if ((BPF_CORE_READ(file, d_inode, i_mode) & S_IFMT) != S_IFREG)
+		return 0;
+	bpf_probe_read_kernel_str(name, sizeof(name), BPF_CORE_READ(file, d_name.name));
+#define IS(s) !__builtin_memcmp(name, s, sizeof(s))
+	return IS("hosts") || IS("hostname") || IS("resolv.conf") || IS(".containerenv");
+#undef IS
+}
+
+// Every overlayfs is audited, so are the files above, and any other filesystem if it is
+// the root of the task but not of the host. file is the root of the mount. If the mount is
+// not known, mnt is 0 and file the file itself; then it may also be another mount of the
+// filesystem that the root is on.
+static __always_inline int is_audited(struct super_block *sb, struct vfsmount *mnt, struct dentry *file)
 {
 	struct task_struct *task = bpf_get_current_task_btf();
 	struct vfsmount *root = BPF_CORE_READ(task, fs, root.mnt);
 
-	if (BPF_CORE_READ(sb, s_magic) == OVERLAYFS_MAGIC)
+	if (BPF_CORE_READ(sb, s_magic) == OVERLAYFS_MAGIC || is_runtime_file(file))
 		return 1;
 	if (mnt ? mnt == root : BPF_CORE_READ(root, mnt_sb) == sb)
 		return BPF_CORE_READ(root, mnt_root) != host_root;
 	return testing && BPF_CORE_READ(task, real_parent, tgid) == self;
+}
+
+static __always_inline int is_mount_audited(struct vfsmount *mnt)
+{
+	return is_audited(BPF_CORE_READ(mnt, mnt_sb), mnt, BPF_CORE_READ(mnt, mnt_root));
 }
 
 // Strong reference: loading fails if the kernel configuration is not readable.
@@ -246,11 +275,20 @@ static __always_inline unsigned long syscall_arg(struct pt_regs *regs, int n)
 
 // Stops at the root directory of the container, which may be below that of the
 // filesystem.
-static __always_inline void walk(struct dentry *d, char names[][NAME_LEN], __u8 *used, __u8 *truncated)
+static __always_inline void walk(struct path *path, char names[][NAME_LEN], __u8 *used, __u8 *truncated)
 {
 	struct dentry *root = BPF_CORE_READ(bpf_get_current_task_btf(), fs, root.mnt, mnt_root);
+	struct dentry *d = BPF_CORE_READ(path, dentry);
+	struct vfsmount *mnt = BPF_CORE_READ(path, mnt);
+	struct dentry *top = BPF_CORE_READ(mnt, mnt_root);
 
 	for (int i = 0; i < MAX_COMPONENTS; i++) {
+		if (d && d == top && d != root) { // continue where this is mounted
+			struct mount *m = container_of(mnt, struct mount, mnt);
+			d = BPF_CORE_READ(m, mnt_mountpoint);
+			mnt = &BPF_CORE_READ(m, mnt_parent)->mnt;
+			top = BPF_CORE_READ(mnt, mnt_root);
+		}
 		struct dentry *parent = BPF_CORE_READ(d, d_parent);
 		if (!d || d == parent || d == root)
 			return;
@@ -263,13 +301,13 @@ static __always_inline void walk(struct dentry *d, char names[][NAME_LEN], __u8 
 }
 
 // The path is a hint for the reader. A failure here never drops the event.
-static __always_inline void describe(struct event *e, struct task_struct *task, struct dentry *file)
+static __always_inline void describe(struct event *e, struct task_struct *task, struct file *file)
 {
 	struct pt_regs *regs = (struct pt_regs *)bpf_task_pt_regs(task);
 	__u32 nr = e->syscall = syscall_nr(regs);
 
 	if (file) {
-		walk(file, e->base, &e->components, &e->truncated);
+		walk(&file->f_path, e->base, &e->components, &e->truncated);
 		return;
 	}
 	struct syscall_args *a = nr < MAX_SYSCALLS ? bpf_map_lookup_elem(&syscalls, &nr) : 0;
@@ -289,15 +327,15 @@ static __always_inline void describe(struct event *e, struct task_struct *task, 
 	if (e->arg[0] == '/')
 		return;
 	int dirfd = a->dirfd ? (int)syscall_arg(regs, a->dirfd) : AT_FDCWD;
-	struct dentry *base = 0;
+	struct path *base = 0;
 	if (dirfd == AT_FDCWD) {
-		base = BPF_CORE_READ(task, fs, pwd.dentry);
+		base = &BPF_CORE_READ(task, fs)->pwd;
 	} else {
 		struct fdtable *t = BPF_CORE_READ(task, files, fdt);
 		if (dirfd >= 0 && (__u32)dirfd < BPF_CORE_READ(t, max_fds)) {
 			struct file *f = 0;
 			bpf_probe_read_kernel(&f, sizeof(f), BPF_CORE_READ(t, fd) + dirfd);
-			base = BPF_CORE_READ(f, f_path.dentry);
+			base = &f->f_path;
 		}
 	}
 	if (base)
@@ -342,7 +380,7 @@ int init(void *ctx)
 	for (int i = 0; i < 100; i++) {
 		if (BPF_CORE_READ(task, tgid) == 1) { // the first process of the host
 			host_root = BPF_CORE_READ(task, fs, root.mnt, mnt_root);
-			own_root_audited = is_audited(BPF_CORE_READ(root, mnt_sb), root);
+			own_root_audited = is_mount_audited(root);
 			return host_root ? 0 : -1;
 		}
 		task = BPF_CORE_READ(task, real_parent);
@@ -423,7 +461,7 @@ static __always_inline struct cgroup *runtime_of(struct task_struct *task)
 // Fills in everything that identifies the operation, and id. Returns the cgroup of
 // the runtime, see runtime_of().
 static __always_inline struct cgroup *identify(struct event *e, struct task_struct *task,
-					       struct super_block *sb, __u32 hook, struct dentry *file)
+					       struct super_block *sb, __u32 hook, struct file *file)
 {
 	__u64 *words = (__u64 *)e;
 	for (int i = 0; i < EVENT_WORDS; i++)
@@ -440,7 +478,7 @@ static __always_inline struct cgroup *identify(struct event *e, struct task_stru
 		e->runtime = BPF_CORE_READ(runtime, kn, id);
 	bpf_get_current_comm(e->comm, sizeof(e->comm));
 	BPF_CORE_READ_STR_INTO(&e->parent, task, real_parent, group_leader, comm);
-	walk(BPF_CORE_READ(task, mm, exe_file, f_path.dentry), e->exe, &e->exe_components, &e->exe_truncated);
+	walk(&BPF_CORE_READ(task, mm, exe_file)->f_path, e->exe, &e->exe_components, &e->exe_truncated);
 	describe(e, task, file);
 
 	// Two FNV-1a style hashes. If two operations ever collided, one of them
@@ -458,7 +496,7 @@ static __always_inline struct cgroup *identify(struct event *e, struct task_stru
 	return runtime;
 }
 
-static __always_inline int record(struct super_block *sb, __u32 hook, struct dentry *file)
+static __always_inline int record(struct super_block *sb, __u32 hook, struct file *file)
 {
 	if (!recording || out_of_scope())
 		return 0;
@@ -534,10 +572,9 @@ static __always_inline int is_special(struct inode *inode)
 SEC("fentry/mnt_want_write")
 int BPF_PROG(want_write, struct vfsmount *mnt)
 {
-	struct super_block *sb = BPF_CORE_READ(mnt, mnt_sb);
-	if (!is_audited(sb, mnt))
+	if (!is_mount_audited(mnt))
 		return 0;
-	return record(sb, HOOK_WANT_WRITE, 0);
+	return record(BPF_CORE_READ(mnt, mnt_sb), HOOK_WANT_WRITE, 0);
 }
 
 // the same through a file descriptor: fchown, fsetxattr, FS_IOC_SETFLAGS, ...
@@ -545,15 +582,16 @@ SEC("fentry/mnt_want_write_file")
 int BPF_PROG(want_write_file, struct file *file)
 {
 	struct vfsmount *mnt = BPF_CORE_READ(file, f_path.mnt);
-	struct super_block *sb = BPF_CORE_READ(mnt, mnt_sb);
-	if (!is_audited(sb, mnt))
+	if (!is_mount_audited(mnt))
 		return 0;
-	return record(sb, HOOK_WANT_WRITE_FILE, BPF_CORE_READ(file, f_path.dentry));
+	return record(BPF_CORE_READ(mnt, mnt_sb), HOOK_WANT_WRITE_FILE, file);
 }
 
 // open for writing. Device nodes, FIFOs and sockets stay writable on a
 // read-only mount, so they are skipped exactly as do_dentry_open() does. With
-// O_CREAT, the file may exist already.
+// O_CREAT, the file may exist already, also on a volume that a symbolic link leads to.
+// Without O_CREAT, an open on another mount may not be the one of the application:
+// overlayfs opens files of its own, for example to rename one.
 SEC("fentry/security_file_open")
 int BPF_PROG(open_write, struct file *file)
 {
@@ -561,15 +599,13 @@ int BPF_PROG(open_write, struct file *file)
 	if (!(mode & FMODE_WRITE) && !(flags & (O_CREAT | O_TRUNC)))
 		return 0;
 	struct vfsmount *mnt = BPF_CORE_READ(file, f_path.mnt);
-	struct super_block *sb = BPF_CORE_READ(mnt, mnt_sb);
-	if (!is_audited(sb, mnt))
+	int audited = is_mount_audited(mnt);
+	int writable = !audited || is_special(BPF_CORE_READ(file, f_inode));
+	if (audited || flags & O_CREAT)
+		settle(HOOK_OPEN_WRITE, writable || !(mode & (FMODE_WRITE | FMODE_CREATED) || flags & O_TRUNC));
+	if (writable || !(mode & FMODE_WRITE))
 		return 0;
-	int special = is_special(BPF_CORE_READ(file, f_inode));
-	int refused = !special && mode & FMODE_WRITE;
-	settle(HOOK_OPEN_WRITE, !refused && !(mode & FMODE_CREATED) && (special || !(flags & O_TRUNC)));
-	if (!refused)
-		return 0;
-	return record(sb, HOOK_OPEN_WRITE, BPF_CORE_READ(file, f_path.dentry));
+	return record(BPF_CORE_READ(mnt, mnt_sb), HOOK_OPEN_WRITE, file);
 }
 
 // access(W_OK) and friends: MAY_ACCESS together with MAY_WRITE.
@@ -579,7 +615,11 @@ int BPF_PROG(access_write, struct inode *inode, int mask)
 	if ((mask & (MAY_ACCESS | MAY_WRITE)) != (MAY_ACCESS | MAY_WRITE))
 		return 0;
 	struct super_block *sb = BPF_CORE_READ(inode, i_sb);
-	if (!is_audited(sb, 0) || is_special(inode))
+	void *alias = BPF_CORE_READ(inode, i_dentry.first);
+	struct dentry *file = alias - (bpf_core_field_exists(struct dentry___v7_1, d_alias) ?
+				       bpf_core_field_offset(struct dentry___v7_1, d_alias) :
+				       bpf_core_field_offset(struct dentry, d_u.d_alias));
+	if (!is_audited(sb, 0, file) || is_special(inode))
 		return 0;
 	return record(sb, HOOK_ACCESS, 0);
 }

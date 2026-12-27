@@ -76,11 +76,19 @@ as with the btrfs, zfs or vfs storage driver, only the mount that is the process
 counts, unless it is the root directory of the host. Device nodes, FIFOs and sockets are
 skipped where the kernel skips them too.
 
+Container runtimes mount a few files from the host, and make them read-only together with
+the root: `/etc/hosts`, `/etc/hostname`, `/etc/resolv.conf` and, with Podman and CRI-O,
+`/run/.containerenv`. In a container with a writable root, the kernel knows no difference
+between them and a volume. They are therefore recognized by the name of the file on the
+host. Kubernetes leaves `/etc/hosts` writable, and there the file has another name. The
+tests compare the mounts of a container with and without a read-only root filesystem, and
+fail if Docker or containerd changes one that is not in the list.
+
 The kernel calls `mnt_want_write()` before it looks up the name. An operation is
 therefore recorded first and taken back if it turns out that there was nothing to
-write: `mkdir` returned `EEXIST`, or `open` with `O_CREAT` found an existing file and
-neither writes to it nor truncates it. If this cannot be confirmed for exactly this
-operation, it is reported.
+write: `mkdir` returned `EEXIST`, or `open` with `O_CREAT` found an existing file that is
+on a volume, or that it neither writes to nor truncates. If this cannot be confirmed for
+exactly this operation, it is reported.
 
 Two groups of events are set aside and counted separately. In both, the process does
 not write to an overlayfs that is its root:
@@ -156,6 +164,10 @@ for writing without `O_CREAT` (`ENOENT`).
 
 `access(W_OK)` on a volume is reported if the volume is on the same filesystem as the
 root of the container. This is not possible with overlayfs.
+
+Writes to a volume that is a single file are reported if that file is called `hosts`,
+`hostname`, `resolv.conf` or `.containerenv` on the host, and so is `access(W_OK)` on any
+file with such a name.
 
 ## Limits of the path column
 

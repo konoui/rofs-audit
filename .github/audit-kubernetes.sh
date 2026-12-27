@@ -47,9 +47,16 @@ failed=0
 for pod in ${pods//pod\//}; do
   case $pod in
   clean-*) if grep " $pod " "$dir/daemon.txt"; then echo "FAIL: $pod wrote nothing"; failed=1; fi ;;
+  write-dns) grep -q " $pod .* /etc/resolv.conf " "$dir/daemon.txt" || { echo "FAIL: $pod was missed"; failed=1; } ;;
   *) grep -q " $pod .*/found " "$dir/daemon.txt" || { echo "FAIL: $pod was missed"; failed=1; } ;;
   esac
 done
+
+# The mounts that a read-only root filesystem changes, see audit-containers.sh.
+read_only() { k logs "$1" | awk '$6 ~ /^ro/ {print $5}' | sort; }
+changed=$(comm -13 <(read_only clean-mounts) <(read_only clean-mounts-ro) | xargs)
+echo "readOnlyRootFilesystem changes: $changed"
+[ "$changed" = '/ /etc/hostname /etc/resolv.conf' ] || { echo "FAIL: other mounts than expected"; failed=1; }
 
 manifest sidecar | k apply -f -
 succeeded pod/app
