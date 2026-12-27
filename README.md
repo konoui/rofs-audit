@@ -156,10 +156,8 @@ record one that a read-only root filesystem refuses, the audit does not start.
 
 ## Limitations
 
-- Only code that runs during the audit is covered. A monthly job has to run while
-  the audit is active.
-- Files opened for writing before the audit started are not reported, even if they
-  are still written to.
+- Only operations during the audit are reported. A file that was opened for writing
+  before it started is missed, and so is a monthly job that does not run meanwhile.
 - Applications that check for a read-only mount themselves, through `statvfs` or
   `/proc/mounts`, may behave differently without appearing in the report.
 - A few operations that succeed on a read-only mount are reported too, such as
