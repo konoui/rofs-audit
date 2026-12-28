@@ -258,7 +258,7 @@ func collect(ctx context.Context, p *probe.Probe, rep *report.Report, out report
 }
 
 func flushRegularly(ctx context.Context, p *probe.Probe, rep *report.Report, out report.Writer, opts *auditOptions) error {
-	tick := time.NewTicker(time.Second)
+	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	last, lost := time.Now(), false
 	for {
@@ -267,18 +267,18 @@ func flushRegularly(ctx context.Context, p *probe.Probe, rep *report.Report, out
 			return nil
 		case <-tick.C:
 		}
-		if !lost {
-			if err := lossError(p); err != nil {
-				lost = true
-				fmt.Fprintln(os.Stderr, "rofs-audit: warning:", err)
-			}
-		}
 		if time.Since(last) < opts.interval && rep.Added() < opts.size {
 			continue
 		}
 		last = time.Now()
 		if err := out.Entries(rep.Take(false)); err != nil {
 			return err
+		}
+		if !lost {
+			if err := lossError(p); err != nil {
+				lost = true
+				fmt.Fprintln(os.Stderr, "rofs-audit: warning:", err)
+			}
 		}
 	}
 }

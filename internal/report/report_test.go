@@ -83,7 +83,7 @@ func TestSameOperationIsListedPerParentWithFirstPID(t *testing.T) {
 		{CgroupPath: pathA, PID: 11, Comm: "mkdir", Parent: "start.sh", Path: "/x"},
 		{CgroupPath: pathA, PID: 12, Comm: "mkdir", Parent: "cron", Path: "/x"},
 	} {
-		e.ID = probe.ID{uint64(i)}
+		e.ID, e.Hook = probe.ID{uint64(i)}, uint8(i) // two hooks saw the first operation
 		r.Add(e)
 	}
 	r.counters = &counters{counts: map[probe.ID]probe.Counter{{0}: {Total: 3}, {1}: {Total: 2}}}

@@ -66,6 +66,7 @@ type ID [2]uint64
 // another one after Forget. Probe.Count tells how often it would have been refused.
 type Event struct {
 	ID            ID
+	Hook          uint8 // which hook recorded it; several can record the same operation
 	Cgroup        uint64
 	CgroupPath    string // starts with "..." instead of "/" if the beginning is unknown
 	RuntimePath   string // cgroup of the container runtime if the process may be preparing a container, otherwise "..."
@@ -293,6 +294,7 @@ func decode(b []byte) (Event, error) {
 	}
 	return Event{
 		ID:            r.ID,
+		Hook:          r.Hook,
 		Cgroup:        r.Cgroup,
 		CgroupPath:    r.CgroupPath.String(),
 		RuntimePath:   r.RuntimePath.String(),
