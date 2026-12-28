@@ -43,10 +43,9 @@ func (j jsonWriter) Entries(entries []Entry) error {
 func (j jsonWriter) Result(r *Report) error {
 	verdict, _ := r.verdict()
 	return j.enc.Encode(struct {
-		Verdict     string        `json:"verdict"`
-		Ignored     int           `json:"ignored_outside_containers"`
-		Directories []Directories `json:"directories"`
-	}{verdict, r.ignored, r.Directories()})
+		Verdict string `json:"verdict"`
+		Ignored int    `json:"ignored_outside_containers"`
+	}{verdict, r.ignored})
 }
 
 type textWriter struct {
@@ -90,17 +89,6 @@ func (t *textWriter) Entries(entries []Entry) error {
 func (t *textWriter) Result(r *Report) error {
 	var b strings.Builder
 	if t.widths != nil {
-		b.WriteString("\n")
-	}
-	if directories := r.Directories(); len(directories) > 0 {
-		b.WriteString("Directories with these operations:\n")
-		for _, d := range directories {
-			fmt.Fprintf(&b, "  %s  %s ", printable(short(d.Container)), orUnknown(d.Hostname))
-			for _, path := range d.Paths {
-				b.WriteString(" " + printable(path))
-			}
-			b.WriteString("\n")
-		}
 		b.WriteString("\n")
 	}
 	if r.ignored > 0 {

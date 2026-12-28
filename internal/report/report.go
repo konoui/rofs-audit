@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
-	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -26,14 +25,6 @@ type Entry struct {
 	Operation  string `json:"operation"`
 	Path       string `json:"path"`  // empty if it could not be determined; may end in "/*"
 	Count      uint64 `json:"count"` // until the entry was returned
-}
-
-// Directories are the directories of a container with violations. Those below
-// another one are left out.
-type Directories struct {
-	Container string   `json:"container"`
-	Hostname  string   `json:"hostname"`
-	Paths     []string `json:"paths"`
 }
 
 type key struct{ container, hostname, process, executable, parent, operation, path string }
@@ -266,47 +257,6 @@ func (r *Report) Take(final bool) []Entry {
 
 // HasViolations reports whether Take has returned anything.
 func (r *Report) HasViolations() bool { return r.taken > 0 }
-
-// Directories returns where the violations are that Take has returned.
-func (r *Report) Directories() []Directories {
-	type owner struct{ container, hostname string }
-	found := map[owner]map[string]bool{}
-	for k, g := range r.groups {
-		if !g.taken || k.path == "" {
-			continue
-		}
-		o := owner{k.container, k.hostname}
-		if found[o] == nil {
-			found[o] = map[string]bool{}
-		}
-		found[o][path.Dir(k.path)] = true
-	}
-	out := []Directories{}
-	for o, paths := range found {
-		d := Directories{Container: o.container, Hostname: o.hostname}
-		for _, p := range slices.Sorted(maps.Keys(paths)) {
-			if !hasParent(paths, p) {
-				d.Paths = append(d.Paths, p)
-			}
-		}
-		out = append(out, d)
-	}
-	slices.SortFunc(out, func(a, b Directories) int {
-		return cmp.Or(strings.Compare(a.Container, b.Container), strings.Compare(a.Hostname, b.Hostname))
-	})
-	return out
-}
-
-// hasParent reports whether a directory above p is in paths. The root directory
-// does not count, because everything is below it.
-func hasParent(paths map[string]bool, p string) bool {
-	for p = path.Dir(p); p != "/" && p != "."; p = path.Dir(p) {
-		if paths[p] {
-			return true
-		}
-	}
-	return false
-}
 
 // verdict returns the result as a keyword and as a sentence.
 func (r *Report) verdict() (name, message string) {

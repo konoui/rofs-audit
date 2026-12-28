@@ -21,8 +21,6 @@ CONTAINER     HOSTNAME  PID  PROCESS   EXECUTABLE    PARENT    OPERATION  PATH  
 0123456789ab  web-1     129  start.sh  /bin/busybox  sh        openat     /etc/app.conf  1
 0123456789ab  web-1     130  busybox   /bin/busybox  start.sh  mkdir      /tmp/cache     1
 ^C
-Directories with these operations:
-  0123456789ab  web-1  /etc /tmp
 
 VIOLATIONS: the operations above would fail on a read-only root filesystem. Check whether the application can do without them, or give them a writable volume.
 ```

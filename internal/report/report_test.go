@@ -181,10 +181,6 @@ func TestManyNamesAreFolded(t *testing.T) {
 	if i < 0 || got[i].Count != 2*maxNames {
 		t.Fatalf("the other names are missing: %+v", got)
 	}
-	want := []Directories{{Container: idA, Hostname: "h", Paths: []string{"/etc", "/tmp"}}}
-	if d := r.Directories(); fmt.Sprint(d) != fmt.Sprint(want) {
-		t.Errorf("got %v, want %v", d, want)
-	}
 }
 
 func TestFold(t *testing.T) {
