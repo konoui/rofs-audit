@@ -39,10 +39,18 @@ versions it prints a warning, because it could miss operations that are new ther
 It is tested with Docker and with Kubernetes (containerd with runc and crun), on x86-64
 and arm64. Other container runtimes are untested.
 
-## Build
+## Installation
 
-Go 1.25 or later is required. The compiled eBPF programs are in the repository,
-so clang is not needed.
+The container image is `ghcr.io/konoui/rofs-audit`. The
+[releases](https://github.com/konoui/rofs-audit/releases) have binaries, for x86-64
+(`amd64`) and `arm64`:
+
+```sh
+curl -fsSL https://github.com/konoui/rofs-audit/releases/latest/download/rofs-audit-linux-amd64.tar.gz | tar xz rofs-audit
+```
+
+To build it, Go 1.25 or later is required. The compiled eBPF programs are in the
+repository, so clang is not needed.
 
 ```sh
 git clone https://github.com/konoui/rofs-audit
@@ -87,15 +95,14 @@ With `--json`, each violation is one line. The last line has a `verdict`, which 
 
 ### Running in a container
 
-After building, start it with a read-only root filesystem and only the privileges
-that it needs:
+Start it with a read-only root filesystem and only the privileges that it needs:
 
 ```sh
 docker run --rm --read-only --network none --cap-drop ALL --cap-add BPF --cap-add PERFMON \
-  --security-opt no-new-privileges -v "$PWD/rofs-audit:/rofs-audit:ro" alpine /rofs-audit run
+  --security-opt no-new-privileges ghcr.io/konoui/rofs-audit run
 ```
 
-Or use [compose.yaml](compose.yaml):
+[compose.yaml](compose.yaml) runs a binary in the current directory instead:
 
 ```sh
 docker compose run --rm rofs-audit
@@ -115,12 +122,6 @@ containers. `rofs-audit ready` exits with 0 once the audit is running and can be
 as a startup probe or health check. The host's PID and cgroup namespaces are not needed.
 
 ### Running in Kubernetes
-
-After building, create an image and set its name in one of the examples:
-
-```sh
-docker build -t <image> -f examples/Dockerfile .
-```
 
 - [examples/daemonset.yaml](examples/daemonset.yaml) audits every container on each
   node.

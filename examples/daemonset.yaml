@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
         - name: rofs-audit
-          image: rofs-audit:local # your image
+          image: ghcr.io/konoui/rofs-audit
           args: [run]
           securityContext:
             readOnlyRootFilesystem: true

@@ -9,7 +9,7 @@ spec:
   restartPolicy: Never
   initContainers:
     - name: rofs-audit
-      image: rofs-audit:local # your image
+      image: ghcr.io/konoui/rofs-audit
       args: [run, --sidecar]
       restartPolicy: Always
       securityContext:
