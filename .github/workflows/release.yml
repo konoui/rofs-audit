@@ -1,4 +1,4 @@
-# Publishes a version. To start it, push a tag: git tag v1.2.3 && git push origin v1.2.3
+# Publishes the image of a version. To start it, push a tag: git tag v1.2.3 && git push origin v1.2.3
 name: release
 
 on:
@@ -17,10 +17,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: write # for the release
-      packages: write # for the image
+      contents: read
+      packages: write
     env:
-      GH_TOKEN: ${{ github.token }}
       VERSION: ${{ github.ref_name }}
       IMAGE: ghcr.io/${{ github.repository }}
     steps:
@@ -34,21 +33,18 @@ jobs:
           for arch in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$VERSION" \
               -o dist/$arch/rofs-audit ./cmd/rofs-audit
-            cp LICENSE dist/$arch/
-            tar -czf dist/rofs-audit-linux-$arch.tar.gz -C dist/$arch rofs-audit LICENSE
           done
-          cd dist && sha256sum *.tar.gz | tee checksums.txt
-      - name: Publish the image
+      - name: Publish
+        env:
+          TOKEN: ${{ github.token }}
         run: |
-          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker buildx create --use
           docker buildx build --platform linux/amd64,linux/arm64 --provenance=false -t "$IMAGE:$VERSION" --push .
-      - name: Test the image
+      - name: Test
         run: |
           [ "$(docker run --rm "$IMAGE:$VERSION" version)" = "$VERSION" ]
           docker run --rm --read-only --network none --cap-drop ALL --cap-add BPF --cap-add PERFMON \
             --security-opt no-new-privileges -v /boot:/boot:ro "$IMAGE:$VERSION" run --duration 1s
-      - name: Publish the release
-        run: |
-          docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE:$VERSION"
-          gh release create "$VERSION" --verify-tag --generate-notes dist/*.tar.gz dist/checksums.txt
+      - name: Make it the latest version
+        run: docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE:$VERSION"

@@ -41,15 +41,10 @@ and arm64. Other container runtimes are untested.
 
 ## Installation
 
-The container image is `ghcr.io/konoui/rofs-audit`. The
-[releases](https://github.com/konoui/rofs-audit/releases) have binaries, for x86-64
-(`amd64`) and `arm64`:
+The container image for x86-64 and arm64 is `ghcr.io/konoui/rofs-audit`, see
+[Running in a container](#running-in-a-container).
 
-```sh
-curl -fsSL https://github.com/konoui/rofs-audit/releases/latest/download/rofs-audit-linux-amd64.tar.gz | tar xz rofs-audit
-```
-
-To build it, Go 1.25 or later is required. The compiled eBPF programs are in the
+To build the binary, Go 1.25 or later is required. The compiled eBPF programs are in the
 repository, so clang is not needed.
 
 ```sh
