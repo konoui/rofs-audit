@@ -97,17 +97,15 @@ docker run --rm --read-only --network none --cap-drop ALL --cap-add BPF --cap-ad
   --security-opt no-new-privileges ghcr.io/konoui/rofs-audit run
 ```
 
-[compose.yaml](compose.yaml) runs a binary in the current directory instead:
+`run` needs 128 MB of memory. The audited containers need no changes. `check` mounts
+filesystems, so it needs more privileges:
 
 ```sh
-docker compose run --rm rofs-audit
-docker compose run --rm rofs-audit run --duration 1h
-docker compose run --rm check
+docker run --rm --privileged --network none ghcr.io/konoui/rofs-audit check
 ```
 
-`run` needs 128 MB of memory. `check` needs `CAP_SYS_ADMIN` because it mounts
-filesystems. compose.yaml turns seccomp off for rofs-audit so that the self-test can
-use io_uring, which it skips otherwise. The audited containers need no changes.
+Docker's default seccomp profile forbids io_uring, so the self-test of `run` skips it. To
+include it, add `--security-opt seccomp=unconfined`.
 
 One rofs-audit per host audits all of its containers. To audit a single pod or ECS
 task, run it there as a sidecar with `--sidecar`. In both cases, start it before the
@@ -175,7 +173,8 @@ record one that a read-only root filesystem refuses, the audit does not start.
 ## Development
 
 The unit tests need Linux: `go test ./...`. To test the eBPF programs against the
-running kernel, use `sudo ./rofs-audit check`. The scripts in [test](test) need Docker
+running kernel, use `sudo ./rofs-audit check`, or `docker compose run --rm check` to run
+`./rofs-audit` in a container. The scripts in [test](test) need Docker
 and `./rofs-audit` for Linux. Each one says at the top what it tests. `compare.sh` compares
 the report with containers that have a read-only root filesystem, and `kernel.sh` does the
 same on another kernel in a virtual machine.

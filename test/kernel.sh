@@ -4,9 +4,10 @@
 #
 #   test/kernel.sh <kernel> [amd64|arm64]
 #
-# <kernel> is an Ubuntu release such as ubuntu:22.04, for its current kernel, or a version
-# such as v7.3 from https://kernel.ubuntu.com/mainline, which is kept in bin/. On arm64,
-# rofs-audit needs Linux 6.4 or later. Uses KVM if there is /dev/kvm.
+# <kernel> is an Ubuntu release such as ubuntu:22.04 or amazonlinux:2023 (EKS and ECS nodes),
+# for its current kernel, or a version such as v7.3 from https://kernel.ubuntu.com/mainline,
+# which is kept in bin/. On arm64, rofs-audit needs Linux 6.4 or later. Uses KVM if there is
+# /dev/kvm.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 kernel=$1 arch=${2:-$(go env GOARCH)}
@@ -38,6 +39,16 @@ if [ ! -e "$files/vmlinuz" ]; then
     done
     wait
     ;;
+  amazonlinux:*)
+    docker run --rm --platform "linux/$arch" -v "$dir:/packages" "$kernel" sh -euc '
+      dnf -q -y install cpio dnf-plugins-core
+      cd /tmp
+      dnf -q download kernel6.12
+      rpm2cpio kernel6.12-*.rpm | cpio -idm --quiet "./lib/modules/*/vmlinuz" "*/overlay.ko*"
+      mkdir -p /packages/files/boot
+      cp lib/modules/*/vmlinuz /packages/files/boot/vmlinuz-6.12
+      cp lib/modules/*/kernel/fs/overlayfs/overlay.ko* /packages/files/' >/dev/null
+    ;;
   *)
     docker run --rm --platform "linux/$arch" -v "$dir:/packages" "$kernel" sh -euc '
       apt-get -qq update
@@ -49,7 +60,8 @@ if [ ! -e "$files/vmlinuz" ]; then
   mkdir -p "$files"
   docker run --rm -v "$dir:/packages:ro" -v "$files:/out" rofs-audit-vm-$arch sh -euc '
     cd /tmp
-    for package in /packages/*.deb; do dpkg-deb -x "$package" .; done
+    if [ -d /packages/files ]; then cp -R /packages/files/* .; fi
+    for package in /packages/*.deb; do if [ -e "$package" ]; then dpkg-deb -x "$package" .; fi; done
     module=$(find . -name "overlay.ko*")
     case $module in
     *.zst) zstd -qdc "$module" >/out/overlay.ko ;;
