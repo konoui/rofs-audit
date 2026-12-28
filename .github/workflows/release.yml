@@ -45,6 +45,6 @@ jobs:
         run: |
           [ "$(docker run --rm "$IMAGE:$VERSION" version)" = "$VERSION" ]
           docker run --rm --read-only --network none --cap-drop ALL --cap-add BPF --cap-add PERFMON \
-            --security-opt no-new-privileges -v /boot:/boot:ro "$IMAGE:$VERSION" run --duration 1s
+            --security-opt no-new-privileges "$IMAGE:$VERSION" run --duration 1s
       - name: Make it the latest version
         run: docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE:$VERSION"

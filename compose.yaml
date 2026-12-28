@@ -9,8 +9,6 @@ x-common: &common
   network_mode: none
   volumes:
     - ./rofs-audit:/rofs-audit:ro
-    # Needed if the host has no /proc/config.gz:
-    # - /boot:/boot:ro
 
 services:
   rofs-audit:

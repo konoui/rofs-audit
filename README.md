@@ -28,8 +28,8 @@ VIOLATIONS: the operations above would fail on a read-only root filesystem. Chec
 ## Requirements
 
 - Linux 5.15 to 7.4 with BTF; on arm64, 6.4 or later
-- A kernel built without LTO, and a readable kernel configuration
-  (`/proc/config.gz` or `/boot/config-*`) to confirm it
+- A kernel built with GCC, or with Clang but without LTO. The latter needs a readable
+  kernel configuration (`/proc/config.gz` or `/boot/config-*`)
 - cgroup v2, to tell containers from the container runtime
 - Root privileges
 
@@ -104,8 +104,6 @@ docker compose run --rm rofs-audit
 docker compose run --rm rofs-audit run --duration 1h
 docker compose run --rm check
 ```
-
-If the host has no `/proc/config.gz`, add `-v /boot:/boot:ro` after `--rm`.
 
 `run` needs 128 MB of memory. `check` needs `CAP_SYS_ADMIN` because it mounts
 filesystems. compose.yaml turns seccomp off for rofs-audit so that the self-test can

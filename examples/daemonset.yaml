@@ -25,6 +25,3 @@ spec:
             exec: {command: [/rofs-audit, ready]}
             periodSeconds: 1
             failureThreshold: 30
-          # Needed if the nodes have no /proc/config.gz:
-          # volumeMounts: [{name: boot, mountPath: /boot, readOnly: true}]
-      # volumes: [{name: boot, hostPath: {path: /boot}}]

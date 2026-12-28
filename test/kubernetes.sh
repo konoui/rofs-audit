@@ -9,12 +9,10 @@ trap 'kind delete cluster --name $name --kubeconfig "$dir/config"; docker rmi ro
 
 # Not the kubectl of this machine, which may be connected to another cluster.
 k() { docker exec -i $node kubectl --kubeconfig /etc/kubernetes/admin.conf "$@"; }
-# With /boot, and the image that is built here.
-manifest() { sed -E 's/# (volume)/\1/; s#ghcr.io/konoui/rofs-audit#rofs-audit:local#' "examples/$1.yaml"; }
+# With the image that is built here.
+manifest() { sed 's#ghcr.io/konoui/rofs-audit#rofs-audit:local#' "examples/$1.yaml"; }
 succeeded() { k wait --for=jsonpath='{.status.phase}'=Succeeded --timeout=60s "$@" >/dev/null; }
 
-boot=
-if [ -d /boot ]; then boot="extraMounts: [{hostPath: /boot, containerPath: /boot, readOnly: true}]"; fi
 arch=$(docker version --format '{{.Server.Arch}}')
 mkdir -p dist/$arch
 cp rofs-audit dist/$arch/
@@ -22,9 +20,6 @@ docker build -q --provenance=false -t rofs-audit:local .
 kind create cluster --name $name --kubeconfig "$dir/config" --config - <<END
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
-nodes:
-  - role: control-plane
-    $boot
 containerdConfigPatches:
   - |
     [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.crun]

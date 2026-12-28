@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"unsafe"
 
@@ -105,6 +106,15 @@ func Start(ownPodOnly bool) (*Probe, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the embedded eBPF object: %w", err)
 	}
+	version, err := os.ReadFile("/proc/version")
+	if err != nil {
+		return nil, err
+	}
+	if builtWithGCC(string(version)) {
+		// Then the kernel configuration does not matter, so it need not be readable.
+		delete(spec.Programs, "lto_none")
+		delete(spec.Maps, ".kconfig")
+	}
 	coll, err := ebpf.NewCollection(spec)
 	if err != nil {
 		if strings.Contains(err.Error(), "kconfig") {
@@ -127,13 +137,21 @@ func Start(ownPodOnly bool) (*Probe, error) {
 	return p, nil
 }
 
+// builtWithGCC tells from /proc/version whether GCC built the kernel. Linux only supports
+// LTO with Clang.
+func builtWithGCC(version string) bool {
+	return strings.Contains(version, "gcc") && !strings.Contains(version, "clang")
+}
+
 func (p *Probe) attach(ownPodOnly bool) error {
-	none, err := p.coll.Programs["lto_none"].Run(&ebpf.RunOptions{})
-	if err != nil {
-		return fmt.Errorf("check the kernel configuration: %w", err)
-	}
-	if none != 1 {
-		return ErrLTO
+	if program := p.coll.Programs["lto_none"]; program != nil {
+		none, err := program.Run(&ebpf.RunOptions{})
+		if err != nil {
+			return fmt.Errorf("check the kernel configuration: %w", err)
+		}
+		if none != 1 {
+			return ErrLTO
+		}
 	}
 	if err := p.run("init", nil); err != nil {
 		return fmt.Errorf("find the root directory of the host: %w", err)
@@ -152,6 +170,7 @@ func (p *Probe) attach(ownPodOnly bool) error {
 			return fmt.Errorf("fill the syscall table: %w", err)
 		}
 	}
+	var err error
 	if p.reader, err = ringbuf.NewReader(p.coll.Maps["events"]); err != nil {
 		return fmt.Errorf("open the event buffer: %w", err)
 	}

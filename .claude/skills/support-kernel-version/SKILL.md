@@ -23,7 +23,8 @@ whether the kernel has new ways to fail with `EROFS`. For that, read the source.
    - Changed arguments of a hook: the program has to handle both forms.
 3. Compare the definitions of the structs that `bpf/audit.bpf.c` declares. A field that moved
    into another struct or union makes the program fail to load; `struct dentry___v7_1` shows
-   how to handle both. `kernelcheck` does not look at this.
+   how to handle both. `kernelcheck` does not look at this. Also check in `arch/Kconfig`
+   that LTO still depends on `CC_IS_CLANG`, see `builtWithGCC()`.
 4. Run `test/kernel.sh <version>`, on both architectures, and the oldest kernel again.
 5. When the review is done, update `reviewedMajor` and `reviewedMinor`
    and the versions in `README.md` and `docs/design.md`. Run `kernelcheck` on all versions

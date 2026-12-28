@@ -81,12 +81,12 @@ jobs:
       - name: Self-test in a container
         timeout-minutes: 2
         if: ${{ !cancelled() }}
-        run: docker compose run --rm -T -v /boot:/boot:ro check
+        run: docker compose run --rm -T check
       - name: Self-test without mounting
         timeout-minutes: 2
         if: ${{ !cancelled() }}
         run: |
-          docker compose run --rm -T -v /boot:/boot:ro rofs-audit run --duration 1s 2>&1 | tee selftest.txt
+          docker compose run --rm -T rofs-audit run --duration 1s 2>&1 | tee selftest.txt
           grep -q 'Self-test passed' selftest.txt
           if grep uring_ selftest.txt; then exit 1; fi
       - name: Self-test with the default seccomp profile
@@ -94,7 +94,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           docker run --rm --read-only --network none --cap-drop ALL --cap-add BPF --cap-add PERFMON \
-            --security-opt no-new-privileges -v "$PWD/rofs-audit:/rofs-audit:ro" -v /boot:/boot:ro \
+            --security-opt no-new-privileges -v "$PWD/rofs-audit:/rofs-audit:ro" \
             alpine /rofs-audit run --duration 1s 2>&1 | tee selftest.txt
           grep -q 'Self-test passed' selftest.txt
           grep -q 'not tested: .*uring_open' selftest.txt
@@ -102,13 +102,13 @@ jobs:
         timeout-minutes: 2
         if: ${{ !cancelled() }}
         run: |
-          docker compose run --rm -T -v /boot:/boot:ro -v /selftest rofs-audit \
+          docker compose run --rm -T -v /selftest rofs-audit \
             run --duration 1s --selftest-dir /selftest 2>&1 | tee selftest.txt
           grep -q 'Self-test passed' selftest.txt
       - name: Compare with a read-only root filesystem
         timeout-minutes: 3
         if: ${{ !cancelled() }}
-        run: SEED=1 test/compare.sh -v /boot:/boot:ro
+        run: SEED=1 test/compare.sh
       - name: Audit containers
         timeout-minutes: 3
         if: ${{ !cancelled() }}
@@ -118,16 +118,16 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           test/containers.sh \
-            docker compose run --rm -T -v /boot:/boot:ro rofs-audit
+            docker compose run --rm -T rofs-audit
       - name: Audit a pod from a sidecar
         timeout-minutes: 2
         if: ${{ !cancelled() }}
-        run: test/sidecar.sh -v /boot:/boot:ro
+        run: test/sidecar.sh
       - name: Audit for longer
         timeout-minutes: 2
         if: ${{ !cancelled() }}
-        run: test/long-run.sh -v /boot:/boot:ro
+        run: test/long-run.sh
       - name: Audit containers on unusual hosts
         timeout-minutes: 3
         if: ${{ !cancelled() }}
-        run: test/other-hosts.sh -v /boot:/boot:ro
+        run: test/other-hosts.sh

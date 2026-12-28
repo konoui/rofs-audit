@@ -57,8 +57,9 @@ operations that were added to the kernel later.
 
 The hooked functions are defined in a different source file from their callers.
 Without link-time optimization the compiler cannot copy them into a caller, so
-every call reaches the function's entry. `CONFIG_LTO_NONE` is read from the
-running kernel; without it the audit does not start.
+every call reaches the function's entry. Up to Linux 7.4, only Clang can build the kernel
+with it. Unless `/proc/version` names GCC, `CONFIG_LTO_NONE` is read from the
+configuration of the running kernel; without it the audit does not start.
 
 ### 3. In doubt, an operation is reported
 

@@ -48,3 +48,16 @@ func TestRawEventMatchesObjects(t *testing.T) {
 		}
 	}
 }
+
+func TestBuiltWithGCC(t *testing.T) {
+	for version, want := range map[string]bool{
+		"Linux version 6.12.120-145.220.amzn2023.x86_64 (mockbuild@ip-10-0-107-243) (gcc (GCC) 11.5.0 20240719 (Red Hat 11.5.0-5), GNU ld version 2.41-50.amzn2023) #1 SMP": true,
+		"Linux version 6.8.0-1 (buildd@lcy02) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.2.0-23ubuntu4) 13.2.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #1-Ubuntu SMP":              true,
+		"Linux version 6.9.0 (user@gcc) (clang version 18.1.8, LLD 18.1.8) #1 SMP":                                                                                          false,
+		"Linux version 6.9.0": false,
+	} {
+		if got := builtWithGCC(version); got != want {
+			t.Errorf("%s: %t", version, got)
+		}
+	}
+}

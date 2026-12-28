@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 kernel=$1 arch=${2:-$(go env GOARCH)}
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-mkdir -p "$dir/root/"{bin,boot,dev,proc,sys,tmp}
+mkdir -p "$dir/root/"{bin,dev,proc,sys,tmp}
 
 case $arch in
 amd64) qemu="qemu-system-x86_64 -machine q35 -cpu max" package=qemu-system-x86 console=ttyS0 ;;
@@ -23,7 +23,7 @@ FROM debian:stable-slim
 RUN apt-get -qq update && apt-get -qq install -y --no-install-recommends $package cpio zstd >/dev/null
 END
 
-# The kernel, its configuration, and the overlayfs module if there is one.
+# The kernel, and the overlayfs module if there is one.
 files="$dir/kernel"
 case $kernel in
 v*) files=$PWD/bin/kernels/$kernel-$arch ;;
@@ -50,7 +50,6 @@ if [ ! -e "$files/vmlinuz" ]; then
   docker run --rm -v "$dir:/packages:ro" -v "$files:/out" rofs-audit-vm-$arch sh -euc '
     cd /tmp
     for package in /packages/*.deb; do dpkg-deb -x "$package" .; done
-    cp boot/config-* /out/config
     module=$(find . -name "overlay.ko*")
     case $module in
     *.zst) zstd -qdc "$module" >/out/overlay.ko ;;
@@ -66,7 +65,6 @@ if [ ! -e "$files/vmlinuz" ]; then
       zcat "$image" >/out/vmlinuz 2>/dev/null || cp "$image" /out/vmlinuz
     fi'
 fi
-cp "$files/config" "$dir/root/boot/config"
 if [ -e "$files/overlay.ko" ]; then cp "$files/overlay.ko" "$dir/root/"; fi
 
 export CGO_ENABLED=0 GOOS=linux GOARCH=$arch
@@ -85,7 +83,6 @@ mount -t devtmpfs dev /dev
 mount -t cgroup2 cgroup /sys/fs/cgroup
 hostname vm
 uname -r
-cp /boot/config "/boot/config-$(uname -r)"
 if [ -e /overlay.ko ]; then insmod /overlay.ko; fi
 /rofs-audit check
 
