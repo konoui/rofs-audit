@@ -101,10 +101,10 @@ func TestViolationsAreReturnedOnceWhileRunning(t *testing.T) {
 		r := New("", c)
 		r.Add(a)
 		r.Add(b)
-		if got := r.Take(false); len(got) != 1 || got[0].Path != "/a" || !slices.Equal(c.forgotten, []probe.ID{a.ID}) {
-			t.Fatalf("got %+v, forgotten %v", got, c.forgotten)
+		if got := r.Take(false); len(got) != 1 || got[0].Path != "/a" {
+			t.Fatalf("got %+v, want only /a", got)
 		}
-		r.Add(a) // again, because its counter is gone
+		r.Add(a) // again, as if its counter had been removed
 		c.counts[b.ID] = probe.Counter{Total: 2, Harmless: 1}
 		if got := r.Take(false); len(got) != 1 || got[0].Path != "/b" {
 			t.Fatalf("got %+v, want only /b", got)
@@ -113,6 +113,32 @@ func TestViolationsAreReturnedOnceWhileRunning(t *testing.T) {
 			t.Fatalf("returned again: %+v", got)
 		}
 	})
+}
+
+func TestOldestCountersAreForgotten(t *testing.T) {
+	c := &counters{}
+	r := New("", c)
+	add := func(from, to int) {
+		for i := from; i < to; i++ {
+			r.Add(probe.Event{ID: probe.ID{uint64(i)}, ContainerRoot: true, Path: "/a"})
+		}
+	}
+	add(0, 10)
+	r.Take(true)
+	add(10, maxDecided)
+	if r.Take(true); len(c.forgotten) != 0 {
+		t.Fatalf("%d forgotten although there is room", len(c.forgotten))
+	}
+	add(maxDecided, 2*maxDecided)
+	r.Take(true)
+	if len(c.forgotten) != maxDecided {
+		t.Fatalf("%d forgotten, want %d", len(c.forgotten), maxDecided)
+	}
+	for _, id := range c.forgotten {
+		if id[0] >= maxDecided {
+			t.Fatalf("%d was forgotten before an older one", id[0])
+		}
+	}
 }
 
 func TestOperationsInProgress(t *testing.T) {

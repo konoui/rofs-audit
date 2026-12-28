@@ -109,9 +109,9 @@ with an error if it is not in such a cgroup.
 
 A repeated operation is sent to user space only once, and counted in the kernel.
 Operations that other processes perform during the self-test are therefore kept for the
-report. Once an operation has been printed, its counter is removed, so that a long audit
-does not fill the table of counters. The next time, the operation is sent again and
-recognized as known.
+report. The counters of violations are not needed once these are printed. When they take
+up half of the table, the oldest are removed, so that a long audit does not fill it. If
+such an operation happens again, it is sent again and recognized as known.
 
 While the audit runs, an operation that is about to be taken back (see condition 3) looks
 like a violation. rofs-audit therefore reads how often an operation was started, waits

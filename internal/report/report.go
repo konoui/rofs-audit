@@ -65,7 +65,7 @@ type Report struct {
 	matched    map[string]bool      // names of the containers to report
 	names      map[string]*names
 	groups     map[key]*group
-	known      []probe.ID // belong to violations, see Add
+	decided    []probe.ID // operations whose counters are not needed any more, oldest first
 	added      int        // events since the last call of Take
 	ignored    int        // operations by the runtime and other host processes
 	taken      int
@@ -128,15 +128,23 @@ func (r *Report) Add(e probe.Event) {
 		g.open[e.ID] = e.Hook
 		return
 	}
-	// The kernel's table of counters must not fill up. If one of these operations happens
-	// again, there is another event. That is why they are not removed one by one.
-	if r.known = append(r.known, e.ID); len(r.known) == maxKnown {
-		r.counters.Forget(r.known)
-		r.known = r.known[:0]
+	r.decided = append(r.decided, e.ID)
+	if len(r.decided) >= maxDecided+1000 {
+		r.counters.Forget(r.excess())
 	}
 }
 
-const maxKnown = 1000
+// maxDecided is half of the kernel's table of counters, which must not fill up. The oldest
+// ones are removed. If one of these operations happens again, there is another event, so
+// removing them earlier would make an application that repeats them fill the event buffer.
+const maxDecided = 1 << 16
+
+func (r *Report) excess() []probe.ID {
+	n := max(0, len(r.decided)-maxDecided)
+	ids := r.decided[:n]
+	r.decided = r.decided[n:]
+	return ids
+}
 
 // Ignored reports whether e is left out of the violations, because the container
 // runtime did it to prepare a container, or a process outside of containers.
@@ -217,20 +225,20 @@ func (r *Report) Take(final bool) []Entry {
 		}
 	}
 
-	var known []probe.ID
-	defer func() { r.counters.Forget(known) }() // after unlocking
+	var excess []probe.ID
+	defer func() { r.counters.Forget(excess) }() // after unlocking
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for g, byHook := range counts {
 		for _, n := range byHook {
 			g.count = max(g.count, n)
 		}
-		known = slices.AppendSeq(known, maps.Keys(g.open)) // added meanwhile
+		r.decided = slices.AppendSeq(r.decided, maps.Keys(g.open)) // added meanwhile
 		g.open = nil
 	}
 	for _, o := range operations {
 		if o.group.count > 0 {
-			known = append(known, o.id)
+			r.decided = append(r.decided, o.id)
 			continue
 		}
 		if o.group.open == nil {
@@ -238,6 +246,7 @@ func (r *Report) Take(final bool) []Entry {
 		}
 		o.group.open[o.id] = o.hook
 	}
+	excess = r.excess()
 	var out []Entry
 	for k, g := range r.groups {
 		if g.count > 0 && !g.taken && r.matched[k.container] {
