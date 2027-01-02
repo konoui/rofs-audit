@@ -153,7 +153,7 @@ The eBPF programs are attached to the kernel functions that check whether a moun
 is writable. Operations on the root filesystems of containers are recorded, writes to
 volumes are not. The container runtime's own operations are counted separately.
 
-Before each audit, a self-test performs about 50 operations. If rofs-audit does not
+Before each audit, a self-test performs about 60 operations. If rofs-audit does not
 record one that a read-only root filesystem refuses, the audit does not start.
 
 [docs/design.md](docs/design.md) describes the hooks and their assumptions.

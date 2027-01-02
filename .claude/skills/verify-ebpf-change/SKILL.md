@@ -35,12 +35,12 @@ again and again. The event buffer only has room for less than 0.1 seconds at tha
 ## Judging the output of compare.sh
 
 - `MISSED`: always a bug. Never add an exception for it.
-- `WRONG`: reported although it would succeed. Fix it if the kernel gives the program
+- `WRONG`: reported although the result would be the same. Fix it if the kernel gives the program
   enough information. Otherwise describe it under "Known over-reporting" in
   `docs/design.md` and add it to `overReported()` in `test/fileops/main.go`.
 - `CHANGED`: a read-only root filesystem has another effect than `EROFS`. The audit relies on
   this not happening. Find the reason in the kernel source first.
-- "fail in another way": expected, see `docs/design.md`.
+- "that docs/design.md lists": expected.
 
 ## Before debugging a failed test
 

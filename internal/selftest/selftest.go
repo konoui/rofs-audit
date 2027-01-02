@@ -47,7 +47,7 @@ func (r Result) Missed() bool { return r.ReadOnly == "EROFS" && !r.Recorded && !
 // Skipped reports an operation that is not available here.
 func (r Result) Skipped() bool { return r.Writable == errUnavailable.Error() }
 
-// Extra reports an operation that is recorded although it would succeed.
+// Extra reports an operation that is recorded although the kernel does not refuse it.
 func (r Result) Extra() bool { return r.ReadOnly != "EROFS" && r.Recorded }
 
 // Unexpected reports that the list used by the light test is wrong for this
@@ -405,8 +405,10 @@ func mountOverlay(base string, readOnly bool) (string, error) {
 			return "", fmt.Errorf("remount read-only: %w", err)
 		}
 	}
-	if err := unix.Mount(filepath.Join(merged, "sub"), filepath.Join(merged, "bind"), "", unix.MS_BIND, ""); err != nil {
-		return "", fmt.Errorf("bind mount: %w", err)
+	bind := filepath.Join(merged, "bind")
+	if err := errors.Join(unix.Mount(filepath.Join(merged, "sub"), bind, "", unix.MS_BIND, ""),
+		unix.Mount("", bind, "", unix.MS_REMOUNT|unix.MS_BIND|unix.MS_RDONLY, "")); err != nil {
+		return "", fmt.Errorf("read-only bind mount: %w", err)
 	}
 	return merged, nil
 }

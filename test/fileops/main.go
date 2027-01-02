@@ -212,15 +212,15 @@ func (s step) String() string {
 	return out
 }
 
-func (s step) isOpen() bool { return strings.HasPrefix(s.op.name, "open ") }
+func (s step) isOpen() bool { return strings.HasPrefix(s.op.name, "open") }
 
 // overReported reports whether docs/design.md lists the operation as one that is reported
-// although it would succeed.
-func (s step) overReported() bool {
+// although a read-only root filesystem does not change its outcome.
+func (s step) overReported(outcome string) bool {
 	if s.op.name == "access" {
 		return slices.Contains([]string{"hosts", "hostname", "resolv.conf"}, path.Base(s.target)) || s.target == "to-hosts"
 	}
-	return s.isOpen() && s.flags&unix.O_CREAT != 0 && (s.target == "link" || s.target == "to-hosts")
+	return s.isOpen() && (outcome != "ok" || s.flags&unix.O_CREAT != 0 && (s.target == "link" || s.target == "to-hosts"))
 }
 
 func tree(root string, i int) string { return filepath.Join(root, "t", strconv.Itoa(i)) }
@@ -313,7 +313,7 @@ func run(seed uint64, count int) error {
 		if err != nil {
 			return fmt.Errorf("operation %d (%s): %w", i, s, err)
 		}
-		fmt.Fprintf(out, "op%d\t%s\t%s\t%t\n", i, s, outcome, s.overReported())
+		fmt.Fprintf(out, "op%d\t%s\t%s\t%t\n", i, s, outcome, s.overReported(outcome))
 	}
 	return out.Flush()
 }
@@ -372,7 +372,7 @@ func compare(dir string, hostnames []string) error {
 		if len(readOnly) != len(writable) {
 			return fmt.Errorf("%s: %d operations, but %d on a writable root filesystem", name, len(readOnly), len(writable))
 		}
-		var refused, missed, extra, other int
+		var refused, missed, extra, listed int
 		for i, fields := range readOnly {
 			process, operation, outcome, overReported := fields[0], fields[1], fields[2], fields[3] == "true"
 			// The audit relies on EROFS being the only difference.
@@ -388,15 +388,15 @@ func compare(dir string, hostnames []string) error {
 					missed++
 					fmt.Printf("MISSED: %s: %s\n", name, operation)
 				}
-			case inReport && outcome != "ok":
-				other++
-			case inReport && !overReported:
+			case inReport && overReported:
+				listed++
+			case inReport:
 				extra++
-				fmt.Printf("WRONG: %s: %s would succeed\n", name, operation)
+				fmt.Printf("WRONG: %s: %s would have the same result (%s)\n", name, operation, outcome)
 			}
 		}
-		fmt.Printf("%s: %d operations, %d fail with EROFS, %d of them missed. Reported although they would succeed: %d, or fail in another way: %d\n",
-			name, len(readOnly), refused, missed, extra, other)
+		fmt.Printf("%s: %d operations, %d fail with EROFS, %d of them missed. Reported although the result is the same: %d, and %d that docs/design.md lists\n",
+			name, len(readOnly), refused, missed, extra, listed)
 		failed = failed || missed > 0 || extra > 0 || refused == 0
 	}
 	if failed {

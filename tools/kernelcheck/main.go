@@ -1,6 +1,7 @@
 // Command kernelcheck compares Linux source trees with the review behind
 // docs/design.md. It fails if a tree reads the read-only mount flag in a place
-// that nobody has reviewed, or if a hooked function has changed.
+// that nobody has reviewed, if a hooked function has changed, or if a function goes on
+// after a failed check.
 //
 // A new place has to be reviewed by hand and added to reviewed.txt.
 package main
@@ -32,11 +33,40 @@ var flagReaders = regexp.MustCompile(`\b(MNT_READONLY|__mnt_is_readonly|mnt_is_r
 // should be in the self-test if an application can reach it.
 var genericWords = regexp.MustCompile(`\b(EROFS|mnt_want_write|mnt_want_write_file|do_dentry_open)\b`)
 
-// specific is code of drivers, of file servers and of single filesystems other
+// specific is code of architectures, drivers, file servers and single filesystems other
 // than overlayfs. A directory that is missing here is searched.
-var specific = regexp.MustCompile(`^(drivers|fs/(afs|bcachefs|btrfs|cachefiles|ceph|cifs|efs|erofs|exfat|ext2|ext4|` +
+var specific = regexp.MustCompile(`^(arch|crypto|drivers|sound|fs/(afs|bcachefs|btrfs|cachefiles|ceph|cifs|efs|erofs|exfat|ext2|ext4|` +
 	`f2fs|fat|gfs2|hpfs|isofs|jbd2|jffs2|jfs|lockd|nfs|nfs_common|nfsd|nilfs2|ntfs|ntfs3|ocfs2|orangefs|reiserfs|smb|` +
 	`ubifs|ufs|vboxsf|xfs|zonefs))/`)
+
+// wantWrite matches the calls that fail on a read-only mount, with the word before them:
+// "return", or the variable that gets the error.
+var wantWrite = regexp.MustCompile(`(?:\b(\w+) (?:= )?)?\bmnt_want_write(?:_file)?\(`)
+
+// atOnce matches the code after such a call if the function returns at once when it fails.
+// ERR stands for the variable, because regular expressions in Go have no back references.
+const atOnce = `^[^;]*; if \((` +
+	`(unlikely\()?ERR( < 0)?\)?\) (\{ ([^{};]*; )*)?(return|goto|break)\b|` + // leaves, possibly after cleaning up
+	`(!ERR|ERR == 0)\) )` // does the rest only if there is no error
+
+// goesOn returns whether a function goes on after such a call failed. Then it may have the
+// same result on a writable mount, and the audit has to take its record back.
+func goesOn(body string) bool {
+	if !strings.Contains(body, "mnt_want_write") {
+		return false // only for speed: few functions call them, and the expressions are slow
+	}
+	body = oneLine(body)
+	after := wantWrite.Split(body, -1)[1:] // up to the next call
+	for i, call := range wantWrite.FindAllStringSubmatch(body, -1) {
+		if call[1] == "return" {
+			continue
+		}
+		if !regexp.MustCompile(strings.ReplaceAll(atOnce, "ERR", call[1])).MatchString(after[i]) {
+			return true
+		}
+	}
+	return false
+}
 
 // hints quickly rule out files: each word above contains one of them.
 var hints = [][]byte{
@@ -52,6 +82,7 @@ var hooks = []struct {
 }{
 	{"fs/namespace.c", "mnt_want_write", []string{"struct vfsmount *m"}},
 	{"fs/namespace.c", "mnt_want_write_file", []string{"struct file *file"}},
+	{"fs/namei.c", "filename_create", []string{"int dfd, struct filename *name, struct path *path, unsigned int lookup_flags"}},
 	{"security/security.c", "security_file_open", []string{"struct file *file"}},
 	{"security/security.c", "security_inode_permission", []string{
 		"struct inode *inode, int mask",
@@ -60,12 +91,15 @@ var hooks = []struct {
 }
 
 // pinned lists the functions in which it matters how checks and hooks follow
-// each other. Any change up to and including last has to be reviewed.
+// each other, or how filename_create() goes on after a failed check. Any change up to and
+// including last has to be reviewed. open also goes on after one, but in functions that
+// change too often to be listed here; the self-test and test/compare.sh cover that.
 var pinned = []struct{ file, name, last string }{
 	{"fs/open.c", "do_dentry_open", "security_file_open("},
 	{"fs/open.c", "do_faccessat", "__mnt_is_readonly("},
 	{"fs/namei.c", "inode_permission", "security_inode_permission("},
 	{"fs/namei.c", "path_openat", "alloc_empty_file("},
+	{"fs/namei.c", "filename_create", "out:"},
 	{"fs/namespace.c", "mnt_want_write", "return"},
 	{"fs/namespace.c", "mnt_want_write_file", "return"},
 }
@@ -82,7 +116,7 @@ func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // A tree must have the required directories. Missing optional ones are only printed.
 var required = []string{"fs", "include", "ipc", "kernel", "mm", "security"}
-var optional = []string{"block", "drivers", "init", "io_uring", "lib", "net", "rust", "virt"}
+var optional = []string{"arch", "block", "crypto", "drivers", "init", "io_uring", "lib", "net", "rust", "sound", "virt"}
 
 func main() {
 	if len(os.Args) < 2 {
@@ -162,6 +196,9 @@ func check(root, list string) (problems, missing []string, err error) {
 				if !specific.MatchString(rel) {
 					found = append(found, genericWords.FindAllString(s, -1)...)
 				}
+				if goesOn(s) {
+					found = append(found, "goes-on")
+				}
 				return found
 			}
 			inside, outside := parse(string(src))
@@ -177,9 +214,10 @@ func check(root, list string) (problems, missing []string, err error) {
 				for _, w := range words(f.body) {
 					expect(rel + " " + f.name + " " + w)
 				}
-				// A caller in the same file could contain a copy of the hook.
+				// A caller in the same file could contain a copy of the hook. Only filename_create()
+				// has such callers, and nothing is missed without that hook.
 				for _, h := range hooks {
-					if rel == h.file && regexp.MustCompile(`\b`+h.name+`\(`).MatchString(f.body) {
+					if rel == h.file && h.name != "filename_create" && regexp.MustCompile(`\b`+h.name+`\(`).MatchString(f.body) {
 						problems = append(problems, fmt.Sprintf("%s: %s is called in its own file, by %s", rel, h.name, f.name))
 					}
 				}

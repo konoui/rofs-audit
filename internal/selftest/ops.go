@@ -3,7 +3,6 @@ package selftest
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -35,31 +34,22 @@ var xattrs = "trusted."
 func file(dir string) string { return filepath.Join(dir, "file") }
 
 func open(flags int, name string) func(string) error {
-	return func(dir string) error { return openPath(filepath.Join(dir, name), flags) }
+	return func(dir string) error {
+		fd, err := unix.Open(filepath.Join(dir, name), flags|unix.O_CLOEXEC, 0o644)
+		if err == nil {
+			unix.Close(fd)
+		}
+		return err
+	}
 }
 
-func openPath(path string, flags int) error {
-	fd, err := unix.Open(path, flags|unix.O_CLOEXEC, 0o644)
-	if err == nil {
-		unix.Close(fd)
+func bindSocket(path string) error {
+	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
 	}
-	return err
-}
-
-// withoutOverride runs f while file permissions apply to this thread even if it is root.
-func withoutOverride(f func() error) error {
-	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
-	var caps [2]unix.CapUserData
-	if unix.Capget(&header, &caps[0]) != nil {
-		return errUnavailable
-	}
-	fewer := caps
-	fewer[0].Effective &^= 1 << unix.CAP_DAC_OVERRIDE
-	if unix.Capset(&header, &fewer[0]) != nil {
-		return errUnavailable
-	}
-	defer unix.Capset(&header, &caps[0])
-	return f()
+	defer unix.Close(fd)
+	return unix.Bind(fd, &unix.SockaddrUnix{Name: path})
 }
 
 // onFD runs f on a descriptor that was opened read-only.
@@ -125,8 +115,8 @@ func dedupe(fd int) error {
 // rootfsUnlink always is on the root filesystem, wherever the test directory is.
 const rootfsUnlink = "unlink_rootfs"
 
-// ops covers each way into the hooked functions, plus operations that must
-// stay allowed on a read-only mount (they show over-reporting, if any).
+// ops covers each way into the hooked functions, plus operations that a read-only
+// mount does not change (they show over-reporting, if any).
 var ops = []op{
 	{"read", false, open(unix.O_RDONLY, "file")},
 	{"open_wronly", true, open(unix.O_WRONLY, "file")},
@@ -150,21 +140,20 @@ var ops = []op{
 	{"mkdir_exists", false, func(d string) error { return unix.Mkdir(filepath.Join(d, "empty"), 0o755) }},
 	{"rmdir", true, func(d string) error { return unix.Rmdir(filepath.Join(d, "rmdir")) }},
 	{"mkfifo", true, func(d string) error { return unix.Mkfifo(filepath.Join(d, "newfifo"), 0o644) }},
+	{"mkfifo_exists", false, func(d string) error { return unix.Mkfifo(file(d), 0o644) }},
 	{"unlink", true, func(d string) error { return unix.Unlink(filepath.Join(d, "unlink")) }},
 	{"unlink_missing", true, func(d string) error { return unix.Unlink(filepath.Join(d, "missing")) }},
 	{rootfsUnlink, true, func(string) error { return unix.Unlink("/rofs-audit-selftest") }},
-	// The harmless operations that follow must not hide the first one.
-	{"unlink_then_exists", true, func(d string) error {
+	// The second operation is harmless and does not call mnt_want_write(). It must not hide
+	// the first one.
+	{"unlink_then_mkdir", true, func(d string) error {
 		err := unix.Unlink(filepath.Join(d, "missing"))
 		_ = unix.Mkdir("/", 0o755)
-		_ = open(unix.O_CREAT|unix.O_RDONLY, "file")(d)
 		return err
 	}},
-	// Paths are cut after 255 bytes, so the records of these two look the same.
-	{"open_creat_again", true, func(d string) error {
-		long := d + strings.Repeat("/.", 128)
-		err := withoutOverride(func() error { return openPath(long+"/locked/new", unix.O_CREAT|unix.O_RDONLY) })
-		_ = openPath(long+"/file", unix.O_CREAT|unix.O_RDONLY)
+	{"unlink_then_open", true, func(d string) error {
+		err := unix.Unlink(filepath.Join(d, "missing"))
+		_ = open(unix.O_RDWR, "fifo")(d)
 		return err
 	}},
 	{"rename", true, func(d string) error { return unix.Rename(filepath.Join(d, "rename"), filepath.Join(d, "renamed")) }},
@@ -172,15 +161,11 @@ var ops = []op{
 		return unix.Renameat2(unix.AT_FDCWD, filepath.Join(d, "rename2"), unix.AT_FDCWD, filepath.Join(d, "renamed2"), unix.RENAME_NOREPLACE)
 	}},
 	{"link", true, func(d string) error { return unix.Link(file(d), filepath.Join(d, "link")) }},
+	{"link_exists", false, func(d string) error { return unix.Link(file(d), filepath.Join(d, "empty")) }},
 	{"symlink", true, func(d string) error { return unix.Symlink("x", filepath.Join(d, "symlink")) }},
-	{"unix_bind", true, func(d string) error {
-		fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
-		if err != nil {
-			return err
-		}
-		defer unix.Close(fd)
-		return unix.Bind(fd, &unix.SockaddrUnix{Name: filepath.Join(d, "sock")})
-	}},
+	{"symlink_exists", false, func(d string) error { return unix.Symlink("x", file(d)) }},
+	{"unix_bind", true, func(d string) error { return bindSocket(filepath.Join(d, "sock")) }},
+	{"unix_bind_exists", false, func(d string) error { return bindSocket(file(d)) }},
 	{"chmod", true, func(d string) error { return unix.Chmod(file(d), 0o644) }},
 	{"fchmod", true, onFD(func(fd int) error { return unix.Fchmod(fd, 0o644) })},
 	{"chown", true, func(d string) error { return unix.Chown(file(d), 0, 0) }},
@@ -207,6 +192,7 @@ var ops = []op{
 	{"uring_open", true, func(d string) error { return uring.OpenWrite(file(d), true) }},
 	{"uring_open_inline", true, func(d string) error { return uring.OpenWrite(file(d), false) }},
 	{"uring_mkdir", true, func(d string) error { return uring.Mkdir(filepath.Join(d, "uring")) }},
+	{"uring_mkdir_exists", false, func(d string) error { return uring.Mkdir(filepath.Join(d, "empty")) }},
 	{"uring_symlink", true, func(d string) error { return uring.Symlink("x", filepath.Join(d, "uring_symlink")) }},
 	{"uring_link", true, func(d string) error { return uring.Link(file(d), filepath.Join(d, "uring_link")) }},
 	{"uring_rename", true, func(d string) error { return uring.Rename(filepath.Join(d, "uring1"), filepath.Join(d, "uring2")) }},
@@ -216,6 +202,7 @@ var ops = []op{
 	{"access_w", true, func(d string) error { return unix.Access(file(d), unix.W_OK) }},
 	{"access_w_dir", true, func(d string) error { return unix.Access(d, unix.W_OK) }},
 	{"access_r", false, func(d string) error { return unix.Access(file(d), unix.R_OK) }},
+	// Always read-only: what already fails with EROFS has to be recorded, too.
 	{bindMount, true, func(d string) error { return unix.Mkdir(filepath.Join(d, "bind", "newdir"), 0o755) }},
 }
 
@@ -225,9 +212,6 @@ func prepare(dir string) error {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
 			return err
 		}
-	}
-	if err := os.MkdirAll(filepath.Join(dir, "locked"), 0o555); err != nil {
-		return err
 	}
 	for _, f := range []string{"file", "unlink", "rename", "rename2", "uring1", "uring3"} {
 		if err := os.WriteFile(filepath.Join(dir, f), []byte("data"), 0o644); err != nil {

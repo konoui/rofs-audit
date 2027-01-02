@@ -2,6 +2,7 @@
 # hook, and why the audit does not miss anything there. Checked by kernelcheck.
 #
 # file, function, symbol
+# file, function, "goes-on": does not return at once after a failed check
 # file, "-", line of code outside of functions
 
 # The functions in which the order of checks and hooks matters. In all of these
@@ -25,6 +26,15 @@ fs/namespace.c mnt_want_write source:31739d62
 fs/namespace.c mnt_want_write source:73ec9fc8
 fs/namespace.c mnt_want_write_file source:748fe136
 fs/namespace.c mnt_want_write_file source:768fd5af
+
+# What happens after mnt_want_write() failed. In all of these versions, the function
+# returns this error only if it finds no other one, and nothing else depends on it.
+fs/namei.c filename_create source:40a64a98
+fs/namei.c filename_create source:e1e791ef
+fs/namei.c filename_create source:ad3cb742
+fs/namei.c filename_create source:d252ec83
+fs/namei.c filename_create source:2b4d80db
+fs/namei.c filename_create source:8b375312
 
 # Hooked: mnt_want_write() and what it calls
 fs/namespace.c mnt_want_write __mnt_want_write
@@ -146,7 +156,29 @@ net/9p/error.c - {"file is read only", EROFS},
 net/9p/error.c - {"read only file system", EROFS},
 rust/kernel/error.rs - declare_err!(EROFS, "Read-only file system.");
 
-# Callers of the hooks that the self-test exercises
+# Callers of the hooks that the self-test exercises. They go on after a failed check,
+# because there may be another error to report. Condition 3 in docs/design.md says when
+# bpf/audit.bpf.c takes the record back.
+fs/namei.c filename_create goes-on
+fs/namei.c filename_create mnt_want_write
+fs/namei.c lookup_open goes-on
+fs/namei.c lookup_open mnt_want_write
+fs/namei.c open_last_lookups goes-on
+fs/namei.c open_last_lookups mnt_want_write
+
+# These go on, too, but not for an application that uses a root filesystem, so they are not
+# in the self-test: an ioctl that shuts down f2fs, devtmpfs, the NFS server and message
+# queues.
+fs/f2fs/file.c f2fs_ioc_shutdown goes-on
+fs/namei.c __start_removing_path goes-on
+fs/namei.c __start_removing_path mnt_want_write
+fs/namei.c start_removing_path goes-on
+fs/namei.c start_removing_path mnt_want_write
+fs/nfsd/nfs4proc.c do_lookup_open goes-on
+ipc/mqueue.c do_mq_open goes-on
+ipc/mqueue.c do_mq_open mnt_want_write
+
+# Callers of the hooks that the self-test exercises. They return the error at once.
 fs/file_attr.c ioctl_fssetxattr mnt_want_write_file
 fs/file_attr.c ioctl_setflags mnt_want_write_file
 fs/file_attr.c sys_file_setattr mnt_want_write
@@ -157,12 +189,9 @@ fs/namei.c do_renameat2 mnt_want_write
 fs/namei.c do_rmdir mnt_want_write
 fs/namei.c do_tmpfile mnt_want_write
 fs/namei.c do_unlinkat mnt_want_write
-fs/namei.c filename_create mnt_want_write
 fs/namei.c filename_renameat2 mnt_want_write
 fs/namei.c filename_rmdir mnt_want_write
 fs/namei.c filename_unlinkat mnt_want_write
-fs/namei.c lookup_open mnt_want_write
-fs/namei.c open_last_lookups mnt_want_write
 fs/open.c chmod_common mnt_want_write
 fs/open.c do_fchownat mnt_want_write
 fs/open.c finish_open do_dentry_open
@@ -187,8 +216,6 @@ io_uring/xattr.c __io_setxattr mnt_want_write
 # as disk quotas. On other filesystems, the hooks record it.
 fs/crypto/policy.c fscrypt_ioctl_set_policy mnt_want_write_file
 fs/init.c init_chown mnt_want_write
-fs/namei.c __start_removing_path mnt_want_write
-fs/namei.c start_removing_path mnt_want_write
 fs/open.c backing_file_open do_dentry_open
 fs/open.c kernel_file_open do_dentry_open
 fs/open.c open_with_fake_path do_dentry_open
@@ -197,5 +224,4 @@ fs/overlayfs/super.c ovl_make_workdir mnt_want_write
 fs/overlayfs/util.c ovl_want_write mnt_want_write
 fs/quota/quota.c sys_quotactl_fd mnt_want_write
 fs/verity/enable.c fsverity_ioctl_enable mnt_want_write_file
-ipc/mqueue.c do_mq_open mnt_want_write
 ipc/mqueue.c sys_mq_unlink mnt_want_write

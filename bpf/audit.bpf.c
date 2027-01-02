@@ -16,7 +16,8 @@
 #define FMODE_CREATED 0x100000
 #define O_CREAT 0100
 #define O_TRUNC 01000
-#define EEXIST 17
+#define EROFS 30
+#define IS_ERR(p) ((unsigned long)(p) >= -4095UL)
 #define MAY_WRITE 0x2
 #define MAY_ACCESS 0x10
 #define AT_FDCWD -100
@@ -83,10 +84,7 @@ struct pt_regs { unsigned long regs[31]; unsigned long orig_x0; int syscallno; }
 #endif
 #pragma clang attribute pop
 
-enum hook {
-	HOOK_WANT_WRITE = 1, HOOK_WANT_WRITE_FILE, HOOK_OPEN_WRITE, HOOK_ACCESS,
-	HOOK_MKDIR_DONE, HOOK_MKDIRAT_DONE, HOOK_MAX
-};
+enum hook { HOOK_WANT_WRITE = 1, HOOK_WANT_WRITE_FILE, HOOK_OPEN_WRITE, HOOK_ACCESS, HOOK_MAX };
 
 struct cgroup_path {
 	__u32 used;      // entries in name[], deepest first, without the root
@@ -138,8 +136,8 @@ struct {
 	__type(value, struct count);
 } counts SEC(".maps");
 
-// The last call of mnt_want_write() by each task, until settle() is called or a file is opened.
-struct pending { __u64 id[2]; struct super_block *sb; };
+// The last call of mnt_want_write() by each task, until settle() is called.
+struct pending { __u64 id[2]; _Bool set; };
 struct {
 	__uint(type, BPF_MAP_TYPE_TASK_STORAGE);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
@@ -481,11 +479,16 @@ static __always_inline struct cgroup *runtime_of(struct task_struct *task)
 	return other;
 }
 
-// Fills in everything that identifies the operation, and id. Returns the cgroup of
-// the runtime, see runtime_of().
-static __always_inline struct cgroup *identify(struct event *e, struct task_struct *task,
-					       struct super_block *sb, __u32 hook, struct file *file)
+static __always_inline int record(struct super_block *sb, __u32 hook, struct file *file)
 {
+	if (!recording || out_of_scope())
+		return 0;
+	struct event *e = bpf_map_lookup_elem(&scratch, &hook);
+	if (!e) {
+		count_drop();
+		return 0;
+	}
+	struct task_struct *task = bpf_get_current_task_btf();
 	__u64 *words = (__u64 *)e;
 	for (int i = 0; i < EVENT_WORDS; i++)
 		*(volatile __u64 *)&words[i] = 0; // volatile: BPF has no memset()
@@ -516,27 +519,13 @@ static __always_inline struct cgroup *identify(struct event *e, struct task_stru
 	}
 	e->id[0] = h0;
 	e->id[1] = h1;
-	return runtime;
-}
-
-static __always_inline int record(struct super_block *sb, __u32 hook, struct file *file)
-{
-	if (!recording || out_of_scope())
-		return 0;
-	struct event *e = bpf_map_lookup_elem(&scratch, &hook);
-	if (!e) {
-		count_drop();
-		return 0;
-	}
-	struct task_struct *task = bpf_get_current_task_btf();
-	struct cgroup *runtime = identify(e, task, sb, hook, file);
 
 	if (hook == HOOK_WANT_WRITE) {
 		struct pending *p = bpf_task_storage_get(&pending, task, 0, BPF_LOCAL_STORAGE_GET_F_CREATE);
 		if (p) {
 			p->id[0] = e->id[0];
 			p->id[1] = e->id[1];
-			p->sb = sb;
+			p->set = 1;
 		}
 	}
 
@@ -560,27 +549,18 @@ static __always_inline int record(struct super_block *sb, __u32 hook, struct fil
 	return 0;
 }
 
-// The kernel calls mnt_want_write() before it knows whether there is anything to
-// write. This is called once it does. If harmless is set, a read-only mount would have
-// had the same result, and the call no longer counts. It has to be the same operation:
-// the last call may belong to an earlier one. If unsure, the call still counts.
-static __always_inline void settle(__u32 slot, int harmless)
+// If mnt_want_write() fails, filename_create() and open go on, because there may be another
+// error to report. This is called once their result is known. If harmless is set, it would
+// have been the same on a read-only mount, and the last call of mnt_want_write() no longer
+// counts. This is also called when they begin, because until then the last call belongs to
+// an earlier operation, which they must not take back.
+static __always_inline void settle(int harmless)
 {
-	struct task_struct *task = bpf_get_current_task_btf();
-	struct pending *p = bpf_task_storage_get(&pending, task, 0, 0);
-	if (!p || !p->sb)
+	struct pending *p = bpf_task_storage_get(&pending, bpf_get_current_task_btf(), 0, 0);
+	if (!p || !p->set)
 		return;
-	struct super_block *sb = p->sb;
-	p->sb = 0;
-	if (!harmless)
-		return;
-	struct event *e = bpf_map_lookup_elem(&scratch, &slot);
-	if (!e)
-		return;
-	identify(e, task, sb, HOOK_WANT_WRITE, 0);
-	if (e->id[0] != p->id[0] || e->id[1] != p->id[1])
-		return;
-	struct count *n = bpf_map_lookup_elem(&counts, &p->id);
+	p->set = 0;
+	struct count *n = harmless ? bpf_map_lookup_elem(&counts, &p->id) : 0;
 	if (n)
 		__sync_fetch_and_add(&n->harmless, 1);
 }
@@ -610,15 +590,11 @@ int BPF_PROG(want_write_file, struct file *file)
 	return record(BPF_CORE_READ(mnt, mnt_sb), HOOK_WANT_WRITE_FILE, file);
 }
 
-// An open begins. If an earlier one failed after mnt_want_write(), its call counts, even if
-// this one looks the same and succeeds without writing. Since Linux 6.12, opening a file
-// that exists does not always call mnt_want_write().
+// An open begins. It does not always call mnt_want_write() itself.
 SEC("fentry/alloc_empty_file")
 int open_start(void *ctx)
 {
-	struct pending *p = bpf_task_storage_get(&pending, bpf_get_current_task_btf(), 0, 0);
-	if (p)
-		p->sb = 0;
+	settle(0);
 	return 0;
 }
 
@@ -636,7 +612,7 @@ int BPF_PROG(open_write, struct file *file)
 	struct vfsmount *mnt = BPF_CORE_READ(file, f_path.mnt);
 	int writable = !is_mount_audited(mnt) || is_special(BPF_CORE_READ(file, f_inode));
 	if (BPF_CORE_READ(bpf_get_current_task_btf(), nameidata))
-		settle(HOOK_OPEN_WRITE, writable || !(mode & (FMODE_WRITE | FMODE_CREATED) || flags & O_TRUNC));
+		settle(writable || !(mode & (FMODE_WRITE | FMODE_CREATED) || flags & O_TRUNC));
 	if (writable || !(mode & FMODE_WRITE))
 		return 0;
 	return record(BPF_CORE_READ(mnt, mnt_sb), HOOK_OPEN_WRITE, file);
@@ -667,23 +643,21 @@ int access_write(__u64 *ctx)
 	return record(sb, HOOK_ACCESS, 0);
 }
 
-// mkdir of something that exists fails with EEXIST on any mount. There is no hook
-// for this in between, so this is the end of the system call.
-#if defined(__TARGET_ARCH_x86)
-SEC("fexit/__x64_sys_mkdir")
-int BPF_PROG(mkdir_done, const struct pt_regs *regs, long ret)
+// mkdir, mknod, symlink, link and bind, also through io_uring. If filename_create() fails,
+// for example because the name exists, it fails in the same way on a read-only mount. If it
+// succeeds, it would have returned EROFS there. If it returns EROFS here, the mount is
+// read-only already. These two are optional, see hookable() in internal/probe/probe.go.
+SEC("fentry/filename_create")
+int create_start(void *ctx)
 {
-	settle(HOOK_MKDIR_DONE, ret == -EEXIST);
+	settle(0);
 	return 0;
 }
 
-SEC("fexit/__x64_sys_mkdirat")
-#else
-SEC("fexit/__arm64_sys_mkdirat")
-#endif
-int BPF_PROG(mkdirat_done, const struct pt_regs *regs, long ret)
+SEC("fexit/filename_create")
+int BPF_PROG(create_done, int dfd, void *name, void *path, unsigned int flags, void *ret)
 {
-	settle(HOOK_MKDIRAT_DONE, ret == -EEXIST);
+	settle(IS_ERR(ret) && ret != (void *)-EROFS);
 	return 0;
 }
 

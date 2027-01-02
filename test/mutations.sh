@@ -21,16 +21,16 @@ mutations=(
   'no-hostname        s/ \|\| IS\("hostname"\)//'
   'access-by-name     s/void \*alias = .*;/void *alias = 0;/'
   'settle-any-open    s/if \(BPF_CORE_READ\(.*nameidata\)\)/if (1)/'
-  'settle-any-id      s/if \(e->id\[0\] != p->id\[0\].*\n.*return;//'
   'settle-truncate    s/ \|\| flags & O_TRUNC\)\);/));/'
   'settle-created     s/FMODE_WRITE \| FMODE_CREATED\)/FMODE_WRITE)/'
-  'settle-mkdir       s/ret == -EEXIST/1/g'
+  'settle-twice       s/ \|\| !p->set//'
+  'create-success     s/IS_ERR\(ret\) && //'
+  'create-read-only   s/ && ret != \(void \*\)-EROFS//'
+  'no-open-start      s/(int open_start.*\n\{\n)\tsettle\(0\);/$1/'
+  'no-create-start    s/(int create_start.*\n\{\n)\tsettle\(0\);/$1/'
+  'no-create-hooks    s/(SEC\("f\w+\/filename_create)"/$1_missing"/g'
   'special-files      s/type != S_IFREG && //'
 )
-# Older kernels call mnt_want_write() every time, which has the same effect.
-if printf '%s\n' 6.12 "$(docker info --format '{{.KernelVersion}}')" | sort -CV; then
-  mutations+=('settle-old-open    s/if \(p\)\n\t\tp->sb = 0;/if (0 \&\& p)\n\t\tp->sb = 0;/')
-fi
 
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT

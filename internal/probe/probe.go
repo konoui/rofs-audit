@@ -10,6 +10,7 @@ import (
 	"unsafe"
 
 	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/asm"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
 	"github.com/cilium/ebpf/rlimit"
@@ -95,7 +96,7 @@ type Probe struct {
 }
 
 // Start checks the kernel, loads the programs and attaches every hook. It
-// fails if any of this is not possible.
+// fails if any of this is not possible, except for the hooks at filename_create().
 //
 // With ownPodOnly, it only records operations in the pod or ECS task that the
 // calling process belongs to.
@@ -114,6 +115,11 @@ func Start(ownPodOnly bool) (*Probe, error) {
 		// Then the kernel configuration does not matter, so it need not be readable.
 		delete(spec.Programs, "lto_none")
 		delete(spec.Maps, ".kconfig")
+	}
+	if !hookable(spec.Programs["create_start"]) {
+		// Without these two, more is reported than necessary, but nothing is missed.
+		delete(spec.Programs, "create_start")
+		delete(spec.Programs, "create_done")
 	}
 	coll, err := ebpf.NewCollection(spec)
 	if err != nil {
@@ -141,6 +147,19 @@ func Start(ownPodOnly bool) (*Probe, error) {
 // LTO with Clang.
 func builtWithGCC(version string) bool {
 	return strings.Contains(version, "gcc") && !strings.Contains(version, "clang")
+}
+
+// hookable reports whether the kernel has the function that program attaches to. This
+// depends on the compiler if the function is only used in its own source file.
+func hookable(program *ebpf.ProgramSpec) bool {
+	empty := program.Copy()
+	empty.Instructions = asm.Instructions{asm.Mov.Imm(asm.R0, 0), asm.Return()}
+	p, err := ebpf.NewProgram(empty)
+	if err != nil {
+		return false
+	}
+	p.Close()
+	return true
 }
 
 func (p *Probe) attach(ownPodOnly bool) error {
@@ -236,8 +255,8 @@ func (p *Probe) Drain(f func(Event)) error {
 	}
 }
 
-// Counter tells how often an operation was performed, and for how many of these there
-// was nothing to write after all.
+// Counter tells how often an operation was performed, and how many of these a read-only
+// mount would not have changed.
 type Counter struct{ Total, Harmless uint64 }
 
 // Refused returns how often a read-only mount would have refused the operation.
